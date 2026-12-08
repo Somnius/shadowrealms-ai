@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.32.1] - 2026-12-08 - Dependency and security updates
+
+### Security
+- pydantic 2.14.2 or newer in the backend, monitoring and speech services (GHSA-qpmf-fgh3-ff25, GHSA-3r8g-cqwr-jr29).
+- Dev-only frontend fixes: minimatch, glob, cross-spawn and ws. None of these ship in the built site.
+
+### Changed
+- Speech: fastapi 0.165, uvicorn 0.55, python-multipart 0.0.34, onnxruntime 1.32, ctranslate2 4.9.1.
+- Backend: onnxruntime 1.32, uvicorn 0.55. Monitoring: fastapi 0.165, uvicorn 0.55, nvidia-ml-py 11.525.150.
+- Frontend dependency updates (zod 4.6.7 and the npm minor/patch group).
+
 ## [0.32.0] - 2026-11-15 - Downtime rounds
 
 ### Added
