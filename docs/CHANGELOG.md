@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-20 - Local gate
+
+### Added
+- **Local gate.** The site can use llama-swap behind opencode-local-gate instead of LM Studio, so it shares the GPU with opencode coding sessions without either breaking the other. Models load when asked for and stop after a few idle minutes. Setup and measurements in docs/AI_SYSTEMS.md ("Local gate").
+- `LOCAL_GATE_SESSION`: the site's session at the gate. A player's message goes ahead of a coding session, between its model turns, and the gate goes straight back afterwards.
+- `EMBEDDING_URL`: embeddings from another server than the chat model (an explicit URL, such as the book importer's, still wins).
+
+### Changed
+- English Storyteller and chronicle on Strata Qwen4-35B-A3B (about 155 tok/s, chronicle chapters in 4-5 s). Greek stays on Krikri.
+- llama-swap's "model won't start" errors skip that model for 5 minutes, like LM Studio's "Failed to load model".
+
+### Fixed
+- With LM Studio, "auto" picked Muse 30B for English, which returned empty replies (players got the small fallback model after ~28 s) and broke the English chronicle.
+- RAG embeddings failed whenever another program held the GPU; bge-m3 now runs on the CPU and stays loaded.
+
 ## [0.32.1] - 2026-12-08 - Dependency and security updates
 
 ### Security
