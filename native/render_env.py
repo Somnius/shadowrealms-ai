@@ -103,6 +103,8 @@ def main(home):
             speech[k] = v
     write(os.path.join(home, "run", "speech.env"), speech)
 
+    # the proxy in front of Caddy, if any (its X-Forwarded-For names the player)
+    ports["SR_TRUSTED_PROXY"] = s.get("SR_TRUSTED_PROXY") or "127.0.0.1/32"
     write(os.path.join(home, "run", "ports.env"), ports)
 
 

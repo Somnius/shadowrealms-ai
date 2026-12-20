@@ -61,7 +61,7 @@ start() {
     ( cd "$REPO/speech" && . "$RUN/speech.env" && spawn speech taskset -c 0-7 "$RT/venv-speech/bin/uvicorn" app.main:app \
         --host 127.0.0.1 --port "$SR_SPEECH_PORT" --workers 1 --no-access-log )
   fi
-  SR_HTTP_PORT=$SR_HTTP_PORT SR_BACKEND=127.0.0.1:$SR_BACKEND_PORT SR_WEB_ROOT="$SR_HOME/web" \
+  SR_HTTP_PORT=$SR_HTTP_PORT SR_BACKEND=127.0.0.1:$SR_BACKEND_PORT SR_WEB_ROOT="$SR_HOME/web" SR_TRUSTED_PROXY="$SR_TRUSTED_PROXY" \
     spawn web "$RT/bin/caddy" run --config "$REPO/native/Caddyfile" --adapter caddyfile
   wait_for backend "curl -sf 127.0.0.1:$SR_BACKEND_PORT/health"
   wait_for web "curl -sf 127.0.0.1:$SR_HTTP_PORT/api/version"
