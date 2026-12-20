@@ -80,7 +80,13 @@ def build(encode, m, text):
 
 
 def candidates(words, probs):
-    """Indexes of the words to ask about: unsure ones, least sure first, at most MAX_ASKED."""
+    """Indexes of the words to ask about, at most MAX_ASKED. With Whisper's confidences: the unsure
+    ones, least sure first. Without them (tinyasr gives none): every word long enough, longest
+    first (names and rare words are long; short words are rarely misheard into something else),
+    and Laya reads "Engine confidence: unknown"."""
+    if probs and all(p is None for p in probs):
+        idx = [i for i, w in enumerate(words) if len(w.strip(PUNCT)) >= MIN_LETTERS]
+        return sorted(idx, key=lambda i: (-len(words[i].strip(PUNCT)), i))[:MAX_ASKED]
     idx = [i for i, p in enumerate(probs)
            if p is not None and p < UNSURE and len(words[i].strip(PUNCT)) >= MIN_LETTERS]
     return sorted(idx, key=lambda i: probs[i])[:MAX_ASKED]
@@ -148,5 +154,6 @@ class LayaWords:
             except Exception:
                 log.exception("laya-words failed")
                 break
-            out.append(dict(i=i, word=words[i], p_whisper=round(probs[i], 3), p_laya=round(p, 3)))
+            out.append(dict(i=i, word=words[i], p_whisper=None if probs[i] is None else round(probs[i], 3),
+                            p_laya=round(p, 3)))
         return sorted(out, key=lambda s: s["i"])

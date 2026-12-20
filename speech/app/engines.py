@@ -121,6 +121,72 @@ class WhisperEngine:
         return False
 
 
+
+class TinyAsrEngine:
+    """tinyasr on the CPU (speech/tinyasr): one process per recording, so nothing stays in memory
+    between clips; the model loads in ~0.15 s. Gives words and times, but no per-word confidence."""
+
+    def __init__(self):
+        self.last_seconds = None
+
+    def _bin(self):
+        import shutil
+        return shutil.which(config.TINYASR_BIN) or (config.TINYASR_BIN if os.path.isfile(config.TINYASR_BIN) else None)
+
+    def model(self, lang):
+        name = config.TINYASR_MODELS.get(lang)
+        return os.path.join(config.TINYASR_DIR, name) if name else None
+
+    def available(self, lang):
+        m, vad = self.model(lang), os.path.join(config.TINYASR_DIR, "silero_vad.onnx")
+        return bool(self._bin() and m and os.path.exists(m) and os.path.exists(vad))
+
+    def status(self):
+        return dict(binary=bool(self._bin()),
+                    langs=[l for l in config.TINYASR_MODELS if self.available(l)],
+                    last_seconds=self.last_seconds)
+
+    def transcribe(self, path, lang, phrases=None, threads=None, beam=None):
+        """(text, duration, words): words are (word, None), tinyasr gives no confidence."""
+        import json
+        import tempfile
+        if not self.available(lang):
+            raise Refused("tinyasr_missing", f"no tinyasr binary or model for {lang}")
+        threads = max(1, min(int(threads or config.TINYASR_THREADS), 8))
+        beam = max(1, min(int(beam or config.TINYASR_BEAM), 8))
+        t0 = time.perf_counter()
+        pcm = subprocess.run(["ffmpeg", "-v", "error", "-threads", "2", "-i", path, "-ac", "1", "-ar", "16000",
+                              "-f", "f32le", "-"], capture_output=True, timeout=120)
+        if pcm.returncode != 0:
+            raise RuntimeError("ffmpeg could not decode the clip")
+        cmd = [self._bin(), "--model", self.model(lang), "--vad", os.path.join(config.TINYASR_DIR, "silero_vad.onnx"),
+               "--lang", lang, "--threads", str(threads), "--beam", str(beam)]
+        tmp = None
+        try:
+            if phrases:
+                tmp = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8")
+                kept, size = [], 0
+                for p in (p.strip() for p in phrases if p and p.strip()):
+                    size += len(p) + 1
+                    if size > 8000:
+                        break
+                    kept.append(p)
+                tmp.write("\n".join(kept))
+                tmp.close()
+                cmd += ["--phrases", tmp.name]
+            audio_s = len(pcm.stdout) / 4 / 16000
+            r = subprocess.run(cmd, input=pcm.stdout, capture_output=True, timeout=max(60, 4 * audio_s))
+        finally:
+            if tmp:
+                os.remove(tmp.name)
+        if r.returncode != 0:
+            raise RuntimeError("tinyasr failed: " + r.stderr.decode(errors="replace")[-200:])
+        out = json.loads(r.stdout)
+        self.last_seconds = round(time.perf_counter() - t0, 3)
+        words = [(w[0], None) for w in out.get("words") or [] if str(w[0]).strip()]
+        return out.get("text", "").strip(), float(out.get("audio_s") or audio_s), words
+
+
 def voice_ready(vid, piper, pocket):
     meta = VOICES[vid]
     return piper.available(vid) if meta["engine"] == "piper" else pocket.ok()

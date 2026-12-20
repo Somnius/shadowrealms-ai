@@ -233,9 +233,10 @@ def text_of(segs: Sequence[Dict[str, str]]) -> str:
 
 def check(words: Sequence[str], suspects: Sequence[Dict[str, Any]], lang: str, names: Sequence[str],
           generate: Optional[Callable] = None,
-          probs: Optional[Sequence[float]] = None) -> Optional[List[Dict[str, str]]]:
-    """Segments with Krikri's fixes, or None when nothing changed (or it could not be asked)."""
-    sp = spans(words, suspects, probs=probs)
+          probs: Optional[Sequence[float]] = None, flag: float = FLAG) -> Optional[List[Dict[str, str]]]:
+    """Segments with Krikri's fixes, or None when nothing changed (or it could not be asked).
+    flag: Laya's threshold (higher for tinyasr's words, which carry no confidence; stt_engine)."""
+    sp = spans(words, suspects, flag=flag, probs=probs)
     if not sp or not enabled():
         return None
     if generate is None:

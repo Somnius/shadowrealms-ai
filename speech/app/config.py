@@ -34,6 +34,17 @@ LAYA_THREADS = _int("VOICE_LAYA_THREADS", 4)
 LAYA_BUDGET_S = _int("VOICE_LAYA_BUDGET_MS", 2000) / 1000
 PROMPT_MAX_CHARS = _int("VOICE_STT_PROMPT_MAX_CHARS", 400)
 
+# tinyasr (CPU speech-to-text, docs/VOICE.md): the binary built from speech/tinyasr and its models
+# (MODELS_DIR/tinyasr: el.tzf, en-es-it-pt.tzf, silero_vad.onnx). The engine, threads and beam are
+# chosen per request by the backend (Admin -> Speech recognition); these are the defaults.
+TINYASR_BIN = os.environ.get("VOICE_TINYASR_BIN", "sr-tinyasr")
+TINYASR_DIR = os.environ.get("VOICE_TINYASR_DIR", os.path.join(MODELS_DIR, "tinyasr"))
+TINYASR_MODELS = {"el": "el.tzf", "en": "en-es-it-pt.tzf"}
+TINYASR_THREADS = _int("VOICE_TINYASR_THREADS", 4)
+TINYASR_BEAM = _int("VOICE_TINYASR_BEAM", 4)
+STT_ENGINES = ("auto", "tinyasr", "whisper")
+STT_ENGINE = os.environ.get("VOICE_STT_ENGINE", "auto")
+
 
 def _float(name, default):
     try:

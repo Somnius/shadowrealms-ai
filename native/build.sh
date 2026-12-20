@@ -20,9 +20,21 @@ REDIS_SHA256=56588ee1648539556f2b6cf4e873e3734afbbe40fa952fec2fcd6b6d7dae2924
 CADDY_VERSION=2.11.9
 FFMPEG_ASSET=ffmpeg-n8.1-latest-linux64-lgpl-8.1.tar.xz   # BtbN/FFmpeg-Builds, static, LGPL
 TORCH_VERSION=2.14.1
+TINYASR_HF_REV=444b8ff30da9237f4b0e9532bf483d158dde40cb   # TelegramMessenger/TinyASR (GPL-3.0)
+TINYASR_SHA256="el.tzf:1812d4438bf59356ffc03658f2a6889b59a7dec00269f3735a0c7465e55c5c6a
+en-es-it-pt.tzf:93d31b5893148bc52012611ad0075fd84d1b51eee5b32bac8fca39fa1c8afdf3
+silero_vad.onnx:f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"
 
 export UV_PYTHON_INSTALL_DIR="$RT/python" UV_CACHE_DIR="$SR_HOME/cache" UV_PYTHON_PREFERENCE=only-managed UV_NO_CONFIG=1
 mkdir -p "$RT/bin" "$DL"
+# where the speech service reads its models (the same rule as native/render_env.py)
+python_models_dir() {
+  SR_HOME="$SR_HOME" "$RT/venv-backend/bin/python" -I -c 'import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("render_env", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+p = os.path.join(os.environ["SR_HOME"], "settings.env"); s = m.read_env(p) if os.path.exists(p) else {}
+print(s.get("VOICE_MODELS_DIR") or os.path.join(s.get("SR_MODELS_DIR") or os.path.join(os.environ["SR_HOME"], "models"), "voice"))' "$REPO/native/render_env.py"
+}
+
 step() { printf '\n== %s\n' "$*"; }
 nice_make() { taskset -c 0-23 nice -n 10 make -j8 "$@"; }
 
@@ -77,6 +89,32 @@ if [ "${1:-}" = "--voice" ]; then
       && grep " $FFMPEG_ASSET\$" checksums.sha256 | sha256sum -c - && tar xJf "$FFMPEG_ASSET" \
       && cp "${FFMPEG_ASSET%.tar.xz}/bin/ffmpeg" "${FFMPEG_ASSET%.tar.xz}/bin/ffprobe" "$RT/bin/" )
   fi
+fi
+
+if [ "${1:-}" = "--voice" ]; then
+  # tinyasr: CPU speech-to-text (speech/tinyasr, GPL-3.0, a separate program). Needs cargo; without it
+  # the speech service uses Whisper only.
+  if command -v cargo >/dev/null; then
+    step "tinyasr (Rust, release build)"
+    if CARGO_TARGET_DIR="$SR_HOME/cache/tinyasr-target" taskset -c 0-23 nice -n 10 cargo build --release -q \
+         --manifest-path "$REPO/speech/tinyasr/Cargo.toml"; then
+      cp "$SR_HOME/cache/tinyasr-target/release/sr-tinyasr" "$RT/bin/"
+    else
+      echo "  tinyasr build failed: speech recognition uses Whisper only"
+    fi
+  else
+    echo "  cargo not found: skipping tinyasr (speech recognition uses Whisper only)"
+  fi
+  td="$(python_models_dir)/tinyasr"; mkdir -p "$td"
+  bad=0
+  while IFS=: read -r f sum; do
+    [ -f "$td/$f" ] && echo "$sum  $td/$f" | sha256sum -c --quiet - 2>/dev/null && continue
+    step "tinyasr model $f"
+    curl -fsSL "https://huggingface.co/TelegramMessenger/TinyASR/resolve/$TINYASR_HF_REV/models/$f.gz" | gunzip > "$td/$f.part" \
+      && echo "$sum  $td/$f.part" | sha256sum -c --quiet - && mv "$td/$f.part" "$td/$f" \
+      || { rm -f "$td/$f.part"; echo "  $f: download or checksum failed" >&2; bad=1; }
+  done <<< "$TINYASR_SHA256"
+  [ "$bad" = 0 ] || { echo "tinyasr models are missing: fix the download and run build.sh --voice again" >&2; exit 1; }
 fi
 
 step "done"

@@ -39,7 +39,7 @@ from database import (
 )
 from routes.messages import room_visible, visible_message
 from services.location_access import user_can_bypass_closed_location
-from services import cloud_voices, speech_client, transcript_check, translation, voice_audio, voice_clips
+from services import cloud_voices, speech_client, stt_engine, transcript_check, translation, voice_audio, voice_clips
 from services.request_validation import RequestValidationError
 from services.voice_tts import PREVIEW_TEXT, guess_lang, readout_kind, tts_bodies
 from services.voice_settings import (
@@ -252,6 +252,10 @@ def _can_hear_cloud(cursor, user_id):
 
 def _cloud_config():
     return cloud_voices.read_config(_get_setting)
+
+
+def _stt_config():
+    return stt_engine.read_config(_get_setting)
 
 
 def _in_hear_lang(cursor, msg, user_settings):
@@ -506,10 +510,13 @@ def create_clip():
         max_s = normalize_campaign_voice_settings(camp.get("voice_settings"))["max_clip_seconds"]
         if voice_clips.used_bytes(cursor) >= voice_clips.clips_max_bytes():
             return jsonify({"error": "clips_disk_full"}), 507
-        fields = {"lang": lang, "max_seconds": str(max_s)}
+        stt_cfg = _stt_config()
+        fields = {"lang": lang, "max_seconds": str(max_s), **stt_engine.stt_fields(stt_cfg)}
+        names = transcript_check.chronicle_names(cursor, campaign_id)
+        if stt_cfg["engine"] != "whisper" and names:  # tinyasr's bias: one name per line
+            fields["phrases"] = "\n".join(names)
         if transcript_check.enabled():  # phase 6: names as a Whisper hint, Laya flags misheard words
-            fields["prompt"] = transcript_check.whisper_prompt(
-                transcript_check.chronicle_names(cursor, campaign_id), lang)
+            fields["prompt"] = transcript_check.whisper_prompt(names, lang)
             fields["check"] = "1"
         try:
             status, job = speech_client.call_upload("/stt", fields, "clip", data, mime)
@@ -565,7 +572,8 @@ def stt_job_status(job_id):
                 segs = transcript_check.check(
                     job["words"], job.get("suspects") or [], clip.get("lang") or "en",
                     transcript_check.chronicle_names(cursor, int(clip["campaign_id"])),
-                    probs=job.get("probs"))
+                    probs=job.get("probs"),
+                    flag=stt_engine.flag_for(_stt_config(), job, transcript_check.FLAG))
                 voice_clips.note_checked(cursor, clip["clip_id"], segs)
                 conn.commit()
             if segs:
@@ -704,6 +712,39 @@ def cloud_settings():
     keys = (speech.get("cloud") or {}).get("keys") if status == 200 else None
     return jsonify(dict(_cloud_config(), models=list(cloud_voices.MODELS),
                         keys=keys if isinstance(keys, dict) else None)), 200
+
+
+@voice_bp.route("/voice/stt-settings", methods=["GET", "PUT"])
+@jwt_required()
+def stt_settings():
+    """Admin -> AI system -> Speech recognition: engine (auto | tinyasr | whisper), tinyasr's threads
+    and beam, the Whisper retry on an empty answer, and Laya's threshold for tinyasr's words. The
+    speech service's state (tinyasr binary and models, which engine answered so far) is shown too."""
+    user_id = _uid()
+    if user_id is None:
+        return jsonify({"error": "Invalid session"}), 401
+    conn, cursor = _open()
+    try:
+        if not _is_admin(cursor, user_id):
+            return jsonify({"error": "Admin only"}), 403
+    finally:
+        conn.close()
+    if request.method == "PUT":
+        try:
+            cfg = stt_engine.validate_config(request.get_json(silent=True), _stt_config())
+        except RequestValidationError as e:
+            return jsonify({"error": e.public_message}), 400
+        for key, value in stt_engine.to_settings(cfg).items():
+            _set_setting(key, value)
+    try:
+        status, speech = speech_client.call_json("GET", "/health")
+    except speech_client.SpeechUnavailable:
+        status, speech = 503, {}
+    stt = (speech.get("stt") or {}) if status == 200 else {}
+    return jsonify(dict(_stt_config(), engines=list(stt_engine.ENGINES),
+                        speech_up=status == 200, tinyasr=stt.get("tinyasr"), counts=stt.get("counts"),
+                        whisper_loaded=stt.get("loaded"), vram_free_mb=stt.get("vram_free_mb"),
+                        vram_needed_mb=stt.get("vram_needed_mb"))), 200
 
 
 # Language override (Phase 4): captions. Translations are made ahead of time (after the message

@@ -115,6 +115,10 @@ native/sr-native.sh status | stop | restart | logs [name]
 
 Tested on 2026-12-20: `--from-docker` from the live install (11 s, 50 tables, then login, campaigns, voice, an English and a Greek Storyteller reply), and a new empty install on other ports at the same time (50 tables, registration with an invite code, login).
 
+## Speech recognition on the CPU (tinyasr)
+
+`build.sh --voice` also builds tinyasr and downloads its models, so voice messages get transcribed even while the chat model fills the GPU. Details and numbers in [VOICE.md](VOICE.md#tinyasr-and-the-engine-choice).
+
 ## Not done yet
 
 - llama-swap, llama.cpp and the gate bundled in the same folder (today they're already plain processes outside Docker).

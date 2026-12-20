@@ -1,0 +1,17 @@
+[package]
+name = "sr-tinyasr"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Command-line wrapper around tinyasr for the ShadowRealms speech service"
+publish = false
+
+[dependencies]
+# pinned upstream commit (Greek model support, 2026-12-19)
+tinyasr = { git = "https://github.com/dkaraush/tinyasr", rev = "27a9038d667b49350b529dfcadb45c210f98be75" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
