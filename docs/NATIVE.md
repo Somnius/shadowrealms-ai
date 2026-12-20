@@ -1,0 +1,111 @@
+# Running without Docker (trial)
+
+The goal: install ShadowRealms with no Docker, podman, root or system packages. Every service runs as a plain process under your user, with its own Python, and the host only gives the NVIDIA driver (for the GPU parts). Models stay outside and are downloaded once.
+
+This is a trial on the `feat/native` branch. The Docker setup in [RUNNING.md](../RUNNING.md) is still how the site runs. All numbers below were measured on 2026-12-20 on one machine (RTX 4080 SUPER, Ryzen 9 5950X, 62 GB RAM, Arch-based Linux), with the Docker site and the native trial running side by side on different ports, the native one on a copy of the live database.
+
+## Why not one AppImage with containers inside
+
+- Rootless podman needs `newuidmap`/`newgidmap` with file capabilities and `/etc/subuid` entries. Those can't come from inside an AppImage (its mount drops capabilities, and subuid needs root), and GPU containers also need the NVIDIA container toolkit on the host.
+- So a bundle with containers inside would still need host setup, plus ~23 GB of images.
+- Plain processes need none of that. The GPU driver (`libcuda`) always comes from the host; the CUDA libraries come with the Python wheels.
+- AppImages need FUSE 2, which newer distros leave out, so the plan is a plain folder (tarball plus a build script), with an AppImage as an option later.
+
+## What replaces what
+
+| Docker service | Native | Where it comes from |
+|---|---|---|
+| backend (python:3.12-slim + pip) | gunicorn in `runtime/venv-backend` | Python 3.12 from python-build-standalone via uv |
+| postgres:16-alpine | PostgreSQL 16.16 | portable build (theseus-rs/postgresql-binaries), needs only libc |
+| redis:7-alpine | Redis 7.4.12 | built from source, no systemd/TLS, needs only libc (5.4 MB) |
+| chromadb/chroma | `chroma run` from the backend venv | same chromadb package the backend already uses |
+| monitoring (Python 3.11 image) | `monitoring/monitor.py` from the backend venv | |
+| nginx:alpine | Caddy 2.11 | one static binary, config in `native/Caddyfile` |
+| speech (CUDA 12.8 Ubuntu image) | uvicorn in `runtime/venv-speech` + static ffmpeg | CPU torch, cuBLAS/cuDNN wheels, ffmpeg from BtbN builds |
+
+Everything lives under one folder (`SR_HOME`): `runtime/` (Python, venvs, binaries), `data/` (database, ChromaDB, uploads), `logs/`, `run/` (settings and pid files) and `web/` (the built frontend). The system Python is never used: uv runs with `UV_PYTHON_PREFERENCE=only-managed`, its own install dir and cache, and the venvs are `--relocatable`.
+
+## Results
+
+### Disk
+
+| | Docker images | Native runtime |
+|---|---|---|
+| Backend | 10.9 GB | 0.6 GB (Python 113 MB + venv 513 MB) |
+| Speech | 10.1 GB | 3.5 GB (venv) + 280 MB (ffmpeg, ffprobe) |
+| PostgreSQL, Redis, ChromaDB, monitor, web server | 2.2 GB | 113 MB + 5 MB + (in the backend venv) + 50 MB |
+| **Total** | **~23.2 GB** | **~4.6 GB** |
+
+The backend shrank the most because the Docker image installed packages the code never imports: `torch` with its CUDA libraries, `sentence-transformers`, `Flask-SocketIO`, `python-socketio`, `uvicorn`, `loguru`, `healthcheck` and the test tools. Embeddings come from the model server since 0.33, so torch isn't needed. The native list is `native/requirements-backend.txt`.
+
+### Time
+
+| | Docker | Native |
+|---|---|---|
+| Build the runtime from nothing (site, no voice) | not measured | **38 s** (`native/build.sh`) |
+| Start the whole stack, stopped → site answering | ~9 s (with speech) | **1.9 s** (with speech; 4 runs, all 1.9-2.0 s) |
+| Backend alone to healthy | | 1.0 s |
+| Backend unit tests | 1608 passed (in the image) | 1631 passed, 1 skipped, 28 s |
+
+### Speed
+
+Same 1000 authenticated requests (`GET /api/campaigns/`, 10 at a time, through the web server; the rate limiter answered 400 of them with 429 in both runs, so the mix is the same):
+
+| | Docker (nginx) | Native (Caddy) |
+|---|---|---|
+| Requests per second | 390 | **469** |
+| Average | 25.6 ms | **21.3 ms** |
+| 99th percentile | 61 ms | **44 ms** |
+
+Gzip output is within 4% (the main JS bundle: 226 KB from nginx, 234 KB from Caddy).
+
+Speech (same clip, same model, both on the GPU):
+
+| | Docker | Native |
+|---|---|---|
+| Text to speech, first line (Piper) | 0.56 s | 0.47 s |
+| Speech to text, first clip (includes loading Whisper) | 3.3 s | 2.7 s |
+| Speech to text, next clip | 0.7 s | 0.7 s |
+
+The transcription was word for word in both.
+
+### Memory (resident + swap, after the same requests)
+
+| | Docker | Native |
+|---|---|---|
+| Backend (gunicorn, 2 workers) | 267 MB | 310 MB |
+| PostgreSQL | 21 MB | 16 MB |
+| Redis | 6 MB | 7 MB |
+| ChromaDB | 47 MB | 105 MB (Python wrapper around the same Rust core) |
+| Monitor | 26 MB | 25 MB |
+| Web server | 5 MB (nginx) | 28 MB (Caddy) |
+| Speech, with Whisper loaded | 3.6 GB | 3.7 GB |
+| Docker's own daemons (dockerd, containerd, shims, proxy) | 259 MB | none |
+
+Overall memory is about the same. The native setup has no Docker daemons, which makes up for Caddy and ChromaDB using a bit more.
+
+### Tried and not used
+
+- **granian** (a Rust WSGI server) instead of gunicorn: 325 vs 319 requests per second straight to the backend, with a worse 99th percentile (49 vs 38 ms). The time goes into the app and the database, not the server, so it isn't worth the change.
+
+## Code changes the native setup needed
+
+- `SR_STATUS_FILE` sets where the monitor writes and the backend reads `system_status.json` (it was fixed at `/app/logs/`; the Docker default is unchanged).
+- `setuptools` is in the native list because GPUtil still imports `distutils`, which Python 3.12 dropped.
+
+## How the trial runs
+
+```bash
+native/build.sh --voice            # runtime under SR_HOME (default ~/dev/sr-native-run)
+native/sr-native.sh start          # postgres, redis, chroma, monitor, backend, speech, web
+native/sr-native.sh status | stop | restart
+```
+
+For the trial, the database was a restore of a `pg_dump` from the Docker site, ChromaDB and the frontend build were copies, and the backend's settings (`run/backend.env`) were rendered from `docker compose config` with the native ports.
+
+## Not done yet
+
+- A first-run setup (create the database, settings and secrets, or import them from an existing Docker install) instead of the manual steps above.
+- llama-swap, llama.cpp and the gate bundled in the same folder (today they're already plain processes outside Docker).
+- Trying it on a second machine and distro, and a tarball/AppImage build.
+- Switching the live site over: only after the above, with the Docker setup and a full backup kept for rollback.

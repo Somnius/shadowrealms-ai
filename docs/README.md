@@ -26,6 +26,7 @@ Index of the documentation in this folder (current release: v0.21.1). The [proje
 
 - [AI_SYSTEMS.md](AI_SYSTEMS.md): providers and roles, Greek replies, embeddings, the classifier and OOC monitoring, memory
 - [LOCAL_GATE.md](LOCAL_GATE.md): LM Studio vs llama-swap behind opencode-local-gate: how they differ, how it was measured, speed charts, sharing the GPU with coding sessions
+- [NATIVE.md](NATIVE.md): running without Docker (trial on the feat/native branch): what replaces each container, disk, start time, speed and memory measured side by side
 - [../ml/laya/README.md](../ml/laya/README.md): the Laya classifier (training and runtime)
 - [laya/HOWTO.md](laya/HOWTO.md): labelling chat and evaluating Laya (admin tab, CLI); [laya/EVALUATION.md](laya/EVALUATION.md): results on real chat
 - [../books/README.md](../books/README.md): syncing, parsing and importing rule books into RAG
