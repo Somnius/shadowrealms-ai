@@ -31,12 +31,14 @@ Everything lives under one folder (`SR_HOME`): `runtime/` (Python, venvs, binari
 
 | | Docker images | Native runtime |
 |---|---|---|
-| Backend | 10.9 GB | 0.6 GB (Python 113 MB + venv 513 MB) |
-| Speech | 10.1 GB | 3.5 GB (venv) + 280 MB (ffmpeg, ffprobe) |
+| Backend | 10.9 GB | 0.55 GB (Python 113 MB + venv 435 MB) |
+| Speech | 10.1 GB | 2.6 GB (venv) + 280 MB (ffmpeg, ffprobe) |
 | PostgreSQL, Redis, ChromaDB, monitor, web server | 2.2 GB | 113 MB + 5 MB + (in the backend venv) + 50 MB |
-| **Total** | **~23.2 GB** | **~4.6 GB** |
+| **Total** | **~23.2 GB** | **~3.7 GB** |
 
-The backend shrank the most because the Docker image installed packages the code never imports: `torch` with its CUDA libraries, `sentence-transformers`, `Flask-SocketIO`, `python-socketio`, `uvicorn`, `loguru`, `healthcheck` and the test tools. Embeddings come from the model server since 0.33, so torch isn't needed. The native list is `native/requirements-backend.txt`.
+The backend shrank the most because the Docker image installed packages the code never imports: `torch` with its CUDA libraries, `sentence-transformers`, `Flask-SocketIO`, `python-socketio`, `uvicorn`, `loguru`, `healthcheck` and the test tools. Embeddings come from the model server since 0.33, so torch isn't needed. A second pass dropped SQLAlchemy, Flask-SQLAlchemy, Flask-Migrate, alembic, openai and pdfplumber, which nothing in `backend/`, `books/`, `monitoring/` or `ml/laya/` imports either (the tests still pass: 1631). The native list is `native/requirements-backend.txt`.
+
+The speech venv drops 869 MB of libraries Whisper and Pocket TTS don't load: cuDNN's precompiled-engine and RNN libraries, the alternative NVRTC build and networkx. Tested by moving them aside and running Piper, Pocket TTS and Whisper (EN and EL) again; warm transcription stayed at 0.26 s. sympy stays: torch imports it for Pocket TTS (removing it broke Pocket TTS).
 
 ### Time
 
@@ -92,20 +94,29 @@ Overall memory is about the same. The native setup has no Docker daemons, which 
 
 - `SR_STATUS_FILE` sets where the monitor writes and the backend reads `system_status.json` (it was fixed at `/app/logs/`; the Docker default is unchanged).
 - `setuptools` is in the native list because GPUtil still imports `distutils`, which Python 3.12 dropped.
+- `SR_INVITES_FILE` sets where the invite codes are kept (default unchanged: `backend/invites.json`).
 
-## How the trial runs
+## Install
 
 ```bash
-native/build.sh --voice            # runtime under SR_HOME (default ~/dev/sr-native-run)
-native/sr-native.sh start          # postgres, redis, chroma, monitor, backend, speech, web
-native/sr-native.sh status | stop | restart
+export SR_HOME=~/.local/share/shadowrealms   # the default; everything goes here
+native/build.sh --voice                      # runtime (drop --voice for no speech)
+native/setup.sh                              # new install: settings with fresh secrets, empty database
+#   or: native/setup.sh --from-docker ~/dev/shadowrealms-ai   (copies the Docker install's settings,
+#        database, ChromaDB and invite codes; the Docker install is only read)
+native/sr-native.sh start                    # postgres, redis, chroma, monitor, backend, speech, web
+native/sr-native.sh status | stop | restart | logs [name]
 ```
 
-For the trial, the database was a restore of a `pg_dump` from the Docker site, ChromaDB and the frontend build were copies, and the backend's settings (`run/backend.env`) were rendered from `docker compose config` with the native ports.
+- `settings.env` in SR_HOME is the native `.env` (same keys). `native/render_env.py` turns it into the backend's and speech's environment at each start, with the native ports and paths; nothing comes from Docker.
+- Ports default to 8080 (web), 5000, 5432, 6379, 8000, 5055; pass `SR_HTTP_PORT=...` etc. to `setup.sh`, or set them in `settings.env`.
+- Each install keeps its own invite codes in `SR_HOME/invites.json` (`SR_INVITES_FILE`), so several installs can share one copy of the code.
+- Models aren't copied: `SR_MODELS_DIR` (with `voice/` and `laya/model`); `--from-docker` points it at the Docker install's `data/`.
+
+Tested on 2026-12-20: `--from-docker` from the live install (11 s, 50 tables, then login, campaigns, voice, an English and a Greek Storyteller reply), and a new empty install on other ports at the same time (50 tables, registration with an invite code, login).
 
 ## Not done yet
 
-- A first-run setup (create the database, settings and secrets, or import them from an existing Docker install) instead of the manual steps above.
 - llama-swap, llama.cpp and the gate bundled in the same folder (today they're already plain processes outside Docker).
 - Trying it on a second machine and distro, and a tarball/AppImage build.
 - Switching the live site over: only after the above, with the Docker setup and a full backup kept for rollback.

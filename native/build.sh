@@ -66,6 +66,11 @@ if [ "${1:-}" = "--voice" ]; then
   step "speech environment (CPU torch; CUDA cuBLAS/cuDNN from wheels, libcuda from the driver)"
   venv speech "torch==$TORCH_VERSION" --index-url https://download.pytorch.org/whl/cpu
   venv speech -r "$REPO/speech/requirements.txt" nvidia-cublas-cu12 "nvidia-cudnn-cu12>=9,<10"
+  # Not used by Whisper (ctranslate2) or Pocket TTS; tested without them (docs/NATIVE.md): 869 MB.
+  # sympy stays: torch imports it for Pocket TTS.
+  sp="$RT/venv-speech/lib/python$PY/site-packages"
+  rm -rf "$sp/nvidia/cudnn/lib/libcudnn_engines_precompiled.so.9" "$sp/nvidia/cudnn/lib/libcudnn_adv.so.9" \
+         "$sp/nvidia/cuda_nvrtc/lib/libnvrtc.alt.so.12" "$sp/networkx"
   if [ ! -x "$RT/bin/ffmpeg" ]; then
     step "ffmpeg (static)"
     ( cd "$DL" && gh release download latest -R BtbN/FFmpeg-Builds -p "$FFMPEG_ASSET" -p checksums.sha256 --clobber \
