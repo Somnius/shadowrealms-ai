@@ -124,7 +124,14 @@ class HealthCheckService:
         chromadb_port = int(os.getenv('CHROMADB_PORT', 8000))
         
         lm_studio_ok, lm_studio_msg = self.check_lm_studio(lm_studio_url)
-        ollama_ok, ollama_msg = self.check_ollama(ollama_url)
+        from services.ai_providers import ollama_enabled
+
+        ollama_on = ollama_enabled()
+        if ollama_on:
+            ollama_ok, ollama_msg = self.check_ollama(ollama_url)
+        else:  # the native install has no Ollama: not an error
+            ollama_ok, ollama_msg = False, 'off (not used on this install)'
+
         chromadb_ok, chromadb_msg = self.check_chromadb(chromadb_host, chromadb_port)
         
         # At least one LLM provider must be available
@@ -139,7 +146,8 @@ class HealthCheckService:
             'ollama': {
                 'available': ollama_ok,
                 'message': ollama_msg,
-                'url': ollama_url
+                'url': ollama_url,
+                'disabled': not ollama_on,
             },
             'chromadb': {
                 'available': chromadb_ok,
@@ -199,12 +207,13 @@ def require_llm(f):
             if not results['lm_studio']['available']:
                 error_messages.append(f"❌ LM Studio: {results['lm_studio']['message']}")
             
-            if not results['ollama']['available']:
+            if not results['ollama']['available'] and not results['ollama'].get('disabled'):
                 error_messages.append(f"❌ Ollama: {results['ollama']['message']}")
             
             logger.error("AI operation failed: No LLM provider available")
             logger.error(f"LM Studio: {results['lm_studio']['message']}")
-            logger.error(f"Ollama: {results['ollama']['message']}")
+            if not results['ollama'].get('disabled'):
+                logger.error(f"Ollama: {results['ollama']['message']}")
             
             return jsonify({
                 'error': 'AI Service Unavailable',

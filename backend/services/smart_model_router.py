@@ -444,8 +444,12 @@ class SmartModelRouter:
         except Exception as e:
             logger.warning(f"Error checking LM Studio models: {e}")
         
-        # Check Ollama models
+        # Check Ollama models (not on an install where it's off)
+        from services.ai_providers import ollama_enabled
+
         try:
+            if not ollama_enabled():
+                return available
             response = requests.get(f"{self.config.get('OLLAMA_URL', 'http://localhost:11434')}/api/tags", timeout=5)
             if response.status_code == 200:
                 models = response.json().get('models', [])

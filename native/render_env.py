@@ -76,7 +76,12 @@ def main(home):
         # the proxy in front is Caddy on this machine
         "FORWARDED_ALLOW_IPS": "127.0.0.1,::1",
         "SR_INVITES_FILE": os.path.join(home, "invites.json"),
+        # No Ollama on the native install: nothing falls back to it and the utility role uses the
+        # loaded model (docs/NATIVE.md). SR_OLLAMA_URL in settings.env brings it back.
+        "OLLAMA_URL": s.get("SR_OLLAMA_URL", ""),
     })
+    if not backend["OLLAMA_URL"] and backend.get("UTILITY_PROVIDER", "ollama") == "ollama":
+        backend["UTILITY_PROVIDER"], backend["UTILITY_MODEL"] = "lm_studio", ""
     write(os.path.join(home, "run", "backend.env"), backend)
 
     site = os.path.join(home, "runtime", "venv-speech", "lib", "python3.12", "site-packages", "nvidia")

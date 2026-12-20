@@ -244,9 +244,11 @@ export default function AiProvidersPanel({ token, lmModels, showSuccess, showErr
             {t('admin:ai.roles.save', 'Save roles')}
           </Button>
           <Button size="sm" disabled={busy} onClick={() => testProvider('lm_studio')}>{t('admin:ai.roles.testLm', 'Test LM Studio')}</Button>
-          <Button size="sm" disabled={busy} onClick={() => testProvider('ollama')}>{t('admin:ai.roles.testOllama', 'Test Ollama')}</Button>
+          {data.ollama_enabled !== false ? (
+            <Button size="sm" disabled={busy} onClick={() => testProvider('ollama')}>{t('admin:ai.roles.testOllama', 'Test Ollama')}</Button>
+          ) : null}
           <AiTestResult result={tests.lm_studio} />
-          <AiTestResult result={tests.ollama} />
+          {data.ollama_enabled !== false ? <AiTestResult result={tests.ollama} /> : null}
         </div>
       </Panel>
 

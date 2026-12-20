@@ -1449,6 +1449,8 @@ def ai_providers():
                     raise RequestValidationError(f'role {role}: provider and model must be strings')
                 if prov and prov.strip() and prov.strip() not in ai_roles.ALL_PROVIDERS:
                     raise RequestValidationError(f'unknown provider {prov.strip()!r}')
+                if prov and prov.strip() == 'ollama' and not ai_roles.ollama_enabled():
+                    raise RequestValidationError('Ollama is off on this install (OLLAMA_URL is empty)')
                 ops.append(lambda r=role, p=prov, m=model: ai_roles.set_role_config(r, p, m))
             for name, raw in keys.items():
                 if name not in _KEY_FIELDS:

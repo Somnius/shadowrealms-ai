@@ -115,6 +115,28 @@ native/sr-native.sh status | stop | restart | logs [name]
 
 Tested on 2026-12-20: `--from-docker` from the live install (11 s, 50 tables, then login, campaigns, voice, an English and a Greek Storyteller reply), and a new empty install on other ports at the same time (50 tables, registration with an invite code, login).
 
+## No Ollama
+
+The native install doesn't need Ollama. `render_env.py` writes `OLLAMA_URL=` (empty), and then:
+
+- nothing falls back to llama3.2:3b any more: every AI role's chain is only the gate's models (Qwen4, Krikri);
+- helper calls that name no role (dice, combat, the rest) go to the model of the table's language, the one already loaded, so there's no GPU swap;
+- the admin panel doesn't offer Ollama, `/ai health` shows it as off, and an old admin pick of Ollama reads as the role's default.
+
+Why: on 6 helper prompts (dice pools, a penalty, a summary, a JSON answer, two of them in Greek), llama3.2:3b got none of the 3 dice pools right, while Qwen4 and Krikri got all 3. gemma-4-E4B was tried too: on the GPU it pushes Qwen4 out (the next English message waited 20 s) and gave empty answers to 4 of 6, and on the CPU it ran at 12 tok/s with broken Greek.
+
+| Model | Dice pools right | Speed | GPU |
+|---|---|---|---|
+| llama3.2:3b (Ollama) | 0 of 3 | 21 tok/s | no swap |
+| gemma-4-E4B, GPU | 2 of 3, 4 empty answers | 135 tok/s | swaps Qwen4 out |
+| gemma-4-E4B, CPU | 2 of 3, broken Greek | 12 tok/s | no swap |
+| Qwen4 (loaded for English) | 3 of 3 | 150-200 tok/s | no swap |
+| Krikri (loaded for Greek) | 3 of 3 | 115 tok/s | no swap |
+
+`OLLAMA_URL` set but empty (or `off`) now means "no Ollama"; unset still means `localhost:11434`. `render_env.py` always writes it from `SR_OLLAMA_URL`, so an `OLLAMA_URL` line copied from a Docker `.env` doesn't count. A `UTILITY_PROVIDER` other than Ollama in `settings.env` is kept.
+
+The cost: when the gate is down, a player gets "the AI is unavailable" instead of an answer from the small model. Set `SR_OLLAMA_URL` in `settings.env` to bring Ollama back. The Docker install leaves `OLLAMA_URL` as it was, so nothing changes there.
+
 ## Speech recognition on the CPU (tinyasr)
 
 `build.sh --voice` also builds tinyasr and downloads its models, so voice messages get transcribed even while the chat model fills the GPU. Details and numbers in [VOICE.md](VOICE.md#tinyasr-and-the-engine-choice).
