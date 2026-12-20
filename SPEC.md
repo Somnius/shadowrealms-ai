@@ -41,7 +41,7 @@ Registration needs an invite code (`admin` or `player` type, with a use count) f
 - **Character** (`characters`). Belongs to a user, usually to one chronicle (`campaign_id` may be NULL for a sheet not yet in a chronicle, and is always NULL for a ghoul). Copies the chronicle's `rules_edition`. The sheet lives in `attributes`, `skills`, `merits_flaws`, `background` and `wod_meta` (JSON). A sheet locks after creation (`sheet_locked`). Flags: `is_npc`, `play_suspended`, `is_active`.
 - **Editions.** Classic follows the Revised core rules; V5 follows the 5th edition corebook. Each edition has its own dice engine, Forge, sheet, PDF layout, prompt brief and rule-book collection. Rules as implemented: [docs/rules/CLASSIC_REVISED.md](docs/rules/CLASSIC_REVISED.md), [docs/rules/V5.md](docs/rules/V5.md).
 - **Dice.** Rolls are made and posted by the server. Classic: d10 pools against a difficulty, 1s cancel, botches, specialties, Willpower. V5: Hunger dice, pairs of 10s, messy criticals, bestial and total failures, Willpower rerolls, Rouse checks. See [docs/dice-old-wod.md](docs/dice-old-wod.md), [docs/dice-v5.md](docs/dice-v5.md).
-- **AI Storyteller.** A local language model (through LM Studio, Ollama as fallback) that answers in-character messages with a prompt built from the chronicle, the character, the room history, memory and rule books. It asks for rolls with tags the server resolves from the sheet. See [docs/AI_SYSTEMS.md](docs/AI_SYSTEMS.md).
+- **AI Storyteller.** A local language model (through llama-swap behind the local gate, or LM Studio) that answers in-character messages with a prompt built from the chronicle, the character, the room history, memory and rule books. It asks for rolls with tags the server resolves from the sheet. See [docs/AI_SYSTEMS.md](docs/AI_SYSTEMS.md).
 - **The chronicle so far.** The chat written up as a story, one room and one night at a time, by a local model, with a player view and a Storyteller view, exports, a recap card and a private memory block for the Storyteller. See [docs/CHRONICLE.md](docs/CHRONICLE.md).
 - **Voice.** Listen (phone or server voices), speak (recorded clips transcribed on the server), read along, translation of lines into each player's language, and opt-in cloud voices. See [docs/VOICE.md](docs/VOICE.md).
 - **Forge.** Character creation per edition, with catalogs, a guided mode, a server-side check and per-chronicle creation rules. See [docs/CHARACTER_SHEET_BLOCKS.md](docs/CHARACTER_SHEET_BLOCKS.md).
@@ -145,7 +145,7 @@ Each statement is meant to be checkable against the running system.
 - Listen reads new messages aloud with the phone's voices or server voices; a player never hears their own lines; the chronicle sets what is read by default and each player overrides it, with speed and volume.
 - Server voices: the narrator voice per chronicle and language; a character's voice by gender or an explicit pick; a neutral voice for OOC. If the server is busy or off, the phone's voice reads the line.
 - Read along: lines are spoken sentence by sentence, the message being read is highlighted, "Read this" and "Read from here" on any message, a catch-up choice when Listen turns on.
-- Speak: a clip of up to the chronicle's limit (default 3 minutes) is recorded on the phone, sent only on Transcribe, transcribed on the server GPU, checked, edited and sent through the normal send path. Phone dictation is an alternative when the chronicle allows it.
+- Speak: a clip of up to the chronicle's limit (default 3 minutes) is recorded on the phone, sent only on Transcribe, transcribed on the server (Whisper on the GPU; on the native install tinyasr on the CPU first, Whisper as fallback), checked, edited and sent through the normal send path. Phone dictation is an alternative when the chronicle allows it.
 - Clips are kept as Opus for the chronicle's lifetime, playable by whoever may read the message, deleted with the message or the chronicle, and the Storyteller can delete all of a chronicle's clips.
 - Language override: lines are translated ahead of time into each listener's hear-in language, shown with "Show original"; a player can speak one language and send the other, keeping their words as the original.
 - Cloud voices (Gemini) are off unless a site admin turns them on, and then only for chronicles that opt in; any error falls back to the local voice.
@@ -182,18 +182,18 @@ Other rules:
 - Lines given to the chronicle writer never carry usernames.
 - The Storyteller prompt is marked as private memory never to be quoted; player text and quoted messages are fenced as data, not instructions.
 - A chronicle's chat leaves the server only when a site admin sets a cloud writer or a cloud Storyteller role, or when cloud voices are on and the chronicle opted in; the panels say so.
-- Archives of deleted chronicles stay on the server, unreadable through nginx, until an admin deletes them.
+- Archives of deleted chronicles stay on the server, unreadable through the web server, until an admin deletes them.
 - Rule-book text is readable only through the Storyteller's short quotes; the rule-book API is admin only.
 
 ## 6. AI system
 
 - Every model call goes through one router that picks an **AI role** and a provider. Roles: `storyteller_en`, `storyteller_el`, `utility`, `classifier`, `chronicler_en`, `chronicler_el`, `translator`. Each is set in Admin → AI system.
-- Providers: LM Studio (default, local), Ollama (local), and optional Anthropic and OpenAI with admin-entered keys; the classifier can also use Typesafe Jev with its own key. Nothing uses a cloud provider until a key is saved, tested and a role is pointed at it.
+- Providers: LM Studio or llama-swap through the local gate (local, same OpenAI-style API), Ollama (local, only while `OLLAMA_URL` is set: on by default on Docker, off on native), and optional Anthropic and OpenAI with admin-entered keys; the classifier can also use Typesafe Jev with its own key. Nothing uses a cloud provider until a key is saved, tested and a role is pointed at it.
 - Fallback chain: cloud → the role's local model → LM Studio's loaded model → Ollama → LM Studio. The chronicler, translator and classifier roles never fall back to Ollama. A model LM Studio cannot load is skipped for 5 minutes.
 - Language routing: Greek letters ≥ 30% → Greek; clearly English → English; otherwise the user's interface language, then English. Greek replies are checked for stray scripts.
-- Embeddings: `text-embedding-bge-m3` through LM Studio for every ChromaDB collection (memory and rule books); collections record their embedder and are re-embedded when it changes.
+- Embeddings: bge-m3 (on the CPU through llama-swap, or `text-embedding-bge-m3` in LM Studio) for every ChromaDB collection (memory and rule books); collections record their embedder and are re-embedded when it changes.
 - Classifier: Laya (a fine-tuned mmBERT on ONNX Runtime, CPU) by default, Jev with a key, or an LLM prompt; returns in-character probability and intent (`dice`, `combat`, `rules_question`, `roleplay`, `general`). Fails open.
-- Voices run in the `speech` container: Piper and Pocket TTS for speech, faster-whisper on the GPU for transcription, Laya-words for the transcript check. Gemini cloud voices are opt-in per site and per chronicle and never required.
+- Voices run in the speech service: Piper and Pocket TTS for speech, faster-whisper on the GPU for transcription (on the native install tinyasr on the CPU first, Whisper as fallback), Laya-words for the transcript check. Gemini cloud voices are opt-in per site and per chronicle and never required.
 - The "AI Storyteller" approval of saved points is a deterministic rule check, not a model call.
 - Nothing in the system requires a cloud service. Local models are the default everywhere.
 
@@ -211,9 +211,9 @@ Details and measured numbers: [docs/AI_SYSTEMS.md](docs/AI_SYSTEMS.md), [docs/TE
 
 ## 8. Non-functional requirements
 
-- **Self-hosted.** Docker Compose on Linux; LM Studio and Ollama on the host; an NVIDIA GPU is strongly recommended. Stories, sheets, clips and archives stay on the operator's machine unless an admin turns on a cloud option.
+- **Self-hosted.** On Linux, in Docker Compose or as a native install (plain processes from one folder, no root); the models in llama-swap or LM Studio on the host; an NVIDIA GPU is strongly recommended. Stories, sheets, clips and archives stay on the operator's machine unless an admin turns on a cloud option.
 - **Mobile-first.** Every screen works on a phone; the design token `--sr-tap` is 44 px and message toolbar buttons, recorder controls, chips and "Show original" are 44 px targets. Reduced motion is honoured.
-- **Security.** Only nginx is reachable from the network; gunicorn binds to localhost; a strict Content-Security-Policy; rate limits per route; audit log; log-injection escaping; 16 MB request limit (8 MB for clips). See [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md).
+- **Security.** Only the web server (nginx on Docker, Caddy on native) is reachable from the network; gunicorn binds to localhost; a strict Content-Security-Policy; rate limits per route; audit log; log-injection escaping; 16 MB request limit (8 MB for clips). See [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md).
 - **Performance limits.** A Storyteller reply: 45 s per model, 55 s total. Chronicle writer: 40 nights and 3600 s per job, one job per chronicle. SSE: 20 streams per gunicorn worker, 4 per user. Speech: 8 CPUs, one transcription at a time, 8 waiting, Whisper unloads after 10 idle minutes. Caches: TTS 5 GB, clips 20 GB.
 - **Integrity.** Dice results, markers and chat lines for rolls are server-made; clients cannot post them.
 - **Data retention.** Login audit rows older than 180 days are pruned; finished chronicle job rows after 90 days; unsent clips after 24 hours; archives until an admin deletes them.
@@ -235,7 +235,7 @@ Services in `docker-compose.yml`:
 | `speech` (profile `voice`) | FastAPI: TTS, transcription, transcript check, Gemini client | 127.0.0.1:5055, shared secret |
 | `frontend` (profile `dev`) | Vite dev server, development only | 127.0.0.1:3000 |
 
-On the host: LM Studio (chat models and embeddings, port 1234) and Ollama (utility model, port 11434). Data lives under `./data` (logs, vector store, voice models and cache, chronicle archives, Laya model) and in the `postgresql_data` and `redis_data` volumes.
+The table above is the Docker install; the native install runs the same services as plain processes (Caddy instead of nginx), see [docs/NATIVE.md](docs/NATIVE.md). On the host: the local gate (port 6262, chat) in front of llama-swap (port 6263, which also serves the embeddings), or LM Studio (port 1234) for both, and Ollama (port 11434) while `OLLAMA_URL` is set. Data lives under `./data` (logs, vector store, voice models and cache, chronicle archives, Laya model) and in the `postgresql_data` and `redis_data` volumes.
 
 Frontend: React 18, Vite, react-router 7, i18next, motion, an own SVG design system (`frontend/src/design`). Routes in `frontend/src/app/App.jsx`: `/login`, `/showcase`, `/showcase/design`, and behind sign-in `/chronicles` (hall), `/chronicles/new`, `/chronicles/:id` (settings), `/c/:id/:locationId` (play), `/archives`, `/profile`, `/profile/characters/new`, `/profile/:section`, `/admin/*` (admins).
 

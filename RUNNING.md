@@ -6,10 +6,10 @@ How to start, stop and check ShadowRealms AI on the machine it runs on. For the 
 
 `./site.sh` drives one of two installs, picked by `SR_MODE` in `.env` (`./site.sh mode native` or `./site.sh mode docker`):
 
-- **native**: no Docker at all. Everything runs as plain processes from `~/.local/share/shadowrealms` (built by `native/build.sh --voice`, set up by `native/setup.sh`), see [docs/NATIVE.md](docs/NATIVE.md). It starts only from `./site.sh start` or the launcher, never at boot. Its web server listens on port 80 thanks to `setcap` on its Caddy binary; after rebuilding Caddy, run `pkexec setcap cap_net_bind_service=+ep ~/.local/share/shadowrealms/runtime/bin/caddy` again.
+- **native**: no Docker at all. Everything runs as plain processes from `~/.local/share/shadowrealms` (built by `native/build.sh --voice`, set up by `native/setup.sh`), see [docs/NATIVE.md](docs/NATIVE.md). It starts only from `./site.sh start` or the launcher, never at boot. Its web server listens on `SR_HTTP_PORT` in `settings.env` (8080 by default). For port 80, set it to 80 and give the Caddy binary the right to bind it: `pkexec setcap cap_net_bind_service=+ep ~/.local/share/shadowrealms/runtime/bin/caddy` (again after every Caddy rebuild).
 - **docker**: the containers below, as before.
 
-The commands are the same for both. Only stop one before starting the other, since both want port 80.
+The commands are the same for both. Stop one before starting the other when they'd share ports (Docker uses 80, 5000, 5432, 6379, 8000 and 5055).
 
 ## Starting it
 

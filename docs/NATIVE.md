@@ -1,8 +1,8 @@
-# Running without Docker (trial)
+# Running without Docker
 
 The goal: install ShadowRealms with no Docker, podman, root or system packages. Every service runs as a plain process under your user, with its own Python, and the host only gives the NVIDIA driver (for the GPU parts). Models stay outside and are downloaded once.
 
-This is a trial on the `feat/native` branch. The Docker setup in [RUNNING.md](../RUNNING.md) is still how the site runs. All numbers below were measured on 2026-12-20 on one machine (RTX 4080 SUPER, Ryzen 9 5950X, 62 GB RAM, Arch-based Linux), with the Docker site and the native trial running side by side on different ports, the native one on a copy of the live database.
+Since 0.34.0 this is a normal install next to Docker, and my own site runs this way (see [Running the live site](#running-the-live-site-since-0340)). `./site.sh` drives either one ([RUNNING.md](../RUNNING.md#docker-or-native)). All numbers below were measured on 2026-12-20 on one machine (RTX 4080 SUPER, Ryzen 9 5950X, 62 GB RAM, Arch-based Linux), with the Docker site and the native trial running side by side on different ports, the native one on a copy of the live database.
 
 ## Why not one AppImage with containers inside
 
@@ -102,8 +102,10 @@ Overall memory is about the same. The native setup has no Docker daemons, which 
 export SR_HOME=~/.local/share/shadowrealms   # the default; everything goes here
 native/build.sh --voice                      # runtime (drop --voice for no speech)
 native/setup.sh                              # new install: settings with fresh secrets, empty database
-#   or: native/setup.sh --from-docker ~/dev/shadowrealms-ai   (copies the Docker install's settings,
-#        database, ChromaDB and invite codes; the Docker install is only read)
+#   or, from a running Docker install (it holds the default ports, so pick others):
+#   SR_HTTP_PORT=58080 SR_BACKEND_PORT=55000 SR_PG_PORT=55432 SR_REDIS_PORT=56379 \
+#   SR_CHROMA_PORT=58000 SR_SPEECH_PORT=55055 native/setup.sh --from-docker ~/dev/shadowrealms-ai
+#   (copies the settings, database, ChromaDB, voice clips and invite codes; Docker is only read)
 native/sr-native.sh start                    # postgres, redis, chroma, monitor, backend, speech, web
 native/sr-native.sh status | stop | restart | logs [name]
 ```
@@ -153,4 +155,3 @@ The cost: when the gate is down, a player gets "the AI is unavailable" instead o
 
 - llama-swap, llama.cpp and the gate bundled in the same folder (today they're already plain processes outside Docker).
 - Trying it on a second machine and distro, and a tarball/AppImage build.
-- Switching the live site over: only after the above, with the Docker setup and a full backup kept for rollback.

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `SR_AUTO_JOIN_USERS`: site admins named there join every new chronicle automatically, with the role "admin", which doesn't count against max players.
+
+### Changed
+
+- README, SPEC, TECH_STACK and the docs index describe the native install, the local gate, tinyasr and the setup without Ollama.
+- `native/build.sh` defaults to `~/.local/share/shadowrealms`, the same home as `setup.sh` and `sr-native.sh`.
+- Docker: `OLLAMA_URL` comes from `.env` now (it was fixed in `docker-compose.yml`), so leaving it empty turns Ollama off there too. Unset keeps the old default.
+- `./site.sh status` and the launcher's "Open site" use the native install's `SR_HTTP_PORT` instead of always port 80.
+
 ## [0.34.0] - 2026-12-20
 
 ### Added

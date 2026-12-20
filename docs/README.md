@@ -19,14 +19,14 @@ Index of the documentation in this folder (current release: v0.21.1). The [proje
 - [location-naming-world-of-darkness.md](location-naming-world-of-darkness.md): naming guide used for AI location suggestions
 - [TECH_STACK.md](TECH_STACK.md): AI models, technologies, versions and the tools the project was built with
 - [FEATURES.md](FEATURES.md): feature notes (what's new per release, admin tools, profile, dice theatre, chat actions, theme, invite codes)
-- [VOICE.md](VOICE.md): voice in the chat (0.16–0.22): listening with phone or server voices, read along, voice messages and transcription, the transcript check, the language override, and the speech service; plan and progress in [ROADMAP_VOICE.md](ROADMAP_VOICE.md)
+- [VOICE.md](VOICE.md): voice in the chat (0.16–0.22, 0.34): listening with phone or server voices, read along, voice messages and transcription (tinyasr on the CPU, Whisper as fallback), the transcript check, the language override, and the speech service; plan and progress in [ROADMAP_VOICE.md](ROADMAP_VOICE.md)
 - [ROADMAP_CHRONICLE.md](ROADMAP_CHRONICLE.md): next, "The chronicle so far" (a written account of a whole chronicle, export to Markdown/PDF)
 
 ## AI
 
 - [AI_SYSTEMS.md](AI_SYSTEMS.md): providers and roles, Greek replies, embeddings, the classifier and OOC monitoring, memory
 - [LOCAL_GATE.md](LOCAL_GATE.md): LM Studio vs llama-swap behind opencode-local-gate: how they differ, how it was measured, speed charts, sharing the GPU with coding sessions
-- [NATIVE.md](NATIVE.md): running without Docker (trial on the feat/native branch): what replaces each container, disk, start time, speed and memory measured side by side
+- [NATIVE.md](NATIVE.md): the native install without Docker (how the live site runs since 0.34.0): what replaces each container, install and moving over from Docker, disk, start time, speed and memory measured side by side, no Ollama
 - [../ml/laya/README.md](../ml/laya/README.md): the Laya classifier (training and runtime)
 - [laya/HOWTO.md](laya/HOWTO.md): labelling chat and evaluating Laya (admin tab, CLI); [laya/EVALUATION.md](laya/EVALUATION.md): results on real chat
 - [../books/README.md](../books/README.md): syncing, parsing and importing rule books into RAG

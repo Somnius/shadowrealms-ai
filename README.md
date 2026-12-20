@@ -51,7 +51,7 @@ More: [the voice screenshots with captions](assets/screenshots/v0.22/README.md),
 
 ## What it is
 
-ShadowRealms AI is a web app for running World of Darkness chronicles with an AI Storyteller. You host it yourself: Docker for the app, and local language models through LM Studio and Ollama, so the stories stay on your machine. Every chronicle is either Classic (oWoD Revised) or V5, and the interface and the Storyteller work in English and Greek.
+ShadowRealms AI is a web app for running World of Darkness chronicles with an AI Storyteller. You host it yourself, in Docker or as a native install with no Docker at all, and the language models run on your own machine (through llama-swap or LM Studio), so the stories stay with you. Every chronicle is either Classic (oWoD Revised) or V5, and the interface and the Storyteller work in English and Greek.
 
 ## Features
 
@@ -74,13 +74,14 @@ ShadowRealms AI is a web app for running World of Darkness chronicles with an AI
 
 ### Voice
 
-All of it runs on your own server, in the optional `speech` container (Piper and Pocket TTS for the voices, Whisper on the GPU for transcription). Details in [docs/VOICE.md](docs/VOICE.md).
+All of it runs on your own server, in the optional speech service (Piper and Pocket TTS for the voices; Whisper on the GPU for transcription, and on the native install tinyasr on the CPU first, with Whisper as fallback). Details in [docs/VOICE.md](docs/VOICE.md).
 
 - **Listen.** The ear in a room's header reads the chat aloud, with the phone's own voices or the server's. A character speaks with a voice of its gender (female, male or neutral, set on its sheet), or a voice its player picks; the Storyteller, actions and dice use the chronicle's narrator voice, in American English, British English or Greek. The chronicle's creator sets what's read by default (Storyteller, in character, out of character, dice) and each player can turn things off, with speed (0.75–2×) and volume.
 - **Read along.** Lines are spoken sentence by sentence, so a long reply starts after its first sentence. The message being read is highlighted and followed, and the bar shows the sentence being said. "Read this" and "Read from here" on any message (long press on a phone), and a catch-up choice when you turn Listen on (last 3, last 10, from where you stopped). Dice are read as one sentence in your language.
 - **Speak.** The mic in the message box records up to 3 minutes (per chronicle), with a large timer and a ring that pulses every 5 seconds and changes colour after each minute. Listen back with seek and speed, pick the language you spoke (🇬🇷 / 🇬🇧), transcribe, fix the text and send it in character, as a quote or out of character. Hold Space to talk on a computer, or use the phone's own dictation.
 - **Voice messages for everyone.** Voice lines carry a mic every player sees and the recording plays from the chat. Recordings are kept for the chronicle's lifetime as Opus at 16 kbps, and deleted with their message or the chronicle (or all at once by the Storyteller).
-- **Transcript check.** The chronicle's names and a game glossary are given to Whisper, [Laya-words](https://huggingface.co/somniusx/recmeets-laya-words) marks the words that were probably misheard, and Llama-Krikri fixes only those, keeping slang and swearing.
+- **Transcription that doesn't need the GPU** (native install). tinyasr transcribes on the CPU, so voice messages still work while the Storyteller's model fills the GPU; Whisper takes over when tinyasr hears nothing. Admin → AI system → Speech recognition picks Auto, tinyasr only or Whisper only.
+- **Transcript check.** The chronicle's names and a game glossary are given to the transcriber, [Laya-words](https://huggingface.co/somniusx/recmeets-laya-words) marks the words that were probably misheard, and Llama-Krikri fixes only those, keeping slang and swearing.
 - **In your language.** Read and hear the chat in English or Greek whatever each player writes, with "Show original" under every translated line; speak Greek and send English. The translator keeps the chronicle's names untouched.
 - **Greek names in English voices** are said the Greek way, not spelled letter by letter.
 
@@ -94,8 +95,9 @@ All of it runs on your own server, in the optional `speech` container (Piper and
 
 ### AI
 
-- Roles instead of one model: English Storyteller, Greek Storyteller, utility and classifier, each set in the admin panel.
-- Greek replies with `llama-krikri-8b-instruct`; the Storyteller answers in the player's language.
+- Roles instead of one model: English Storyteller, Greek Storyteller, chronicler, translator, utility and classifier, each set in the admin panel.
+- English with Strata Qwen4-35B-A3B (about 155 tokens/s, a reply in about 2.7 s once loaded), Greek with `llama-krikri-8b-instruct`; the Storyteller answers in the player's language, and helper calls (dice, combat) go to the model of the table's language that's already loaded.
+- Models load when they're needed and stop after a few idle minutes: llama-swap behind [opencode-local-gate](https://github.com/Somnius/opencode-local-gate) shares the GPU with other work on the same machine. LM Studio still works. Before and after numbers in [docs/LOCAL_GATE.md](docs/LOCAL_GATE.md).
 - Long-term memory and rule-book search with multilingual `bge-m3` embeddings in ChromaDB.
 - OOC rooms are moderated by the Laya classifier (trained locally from `ml/laya/`) or the loaded LLM; warnings and bans apply per chronicle.
 - Optional cloud providers: an admin can add Anthropic or OpenAI API keys (stored encrypted, off by default).
@@ -110,7 +112,7 @@ All of it runs on your own server, in the optional `speech` container (Piper and
 
 - Rate limits and lockouts, 30-minute access tokens with refresh rotation and revocation, a password policy, a login audit.
 - Log lines can't be forged: control characters in anything a client sends are escaped.
-- gunicorn behind nginx with a strict Content-Security-Policy; only nginx is reachable from the network.
+- gunicorn behind a web server with a strict Content-Security-Policy (nginx on Docker, Caddy on the native install); only the web server is reachable from the network, and it passes on the player's real address from a trusted proxy in front.
 - See [SECURITY.md](SECURITY.md) and [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md).
 
 ### Admin
@@ -118,13 +120,19 @@ All of it runs on your own server, in the optional `speech` container (Piper and
 - Invite codes, all chronicles, users (bans, password resets), downtime requests, the moderation log.
 - Logins & lockouts: lift a lockout by username or IP, and a paged login audit.
 - Laya: label player chat and run an evaluation of the classifier against those labels ([docs/laya/](docs/laya/HOWTO.md)).
-- AI system: models per role, cloud keys, embeddings and re-embedding.
+- AI system: models per role, cloud keys, embeddings and re-embedding, and the speech recognition engine.
+- Site admins listed in `SR_AUTO_JOIN_USERS` join every new chronicle automatically (as "admin", never taking a player's seat).
 
 ---
 
 ## Quick start
 
-You need Linux with Docker and the Compose v2 plugin (`docker compose`), [LM Studio](https://lmstudio.ai/) with its `lms` command, and [Ollama](https://ollama.com/) on the host. An NVIDIA GPU is strongly recommended. The [Installation](https://github.com/Somnius/shadowrealms-ai/wiki/Installation) page in the wiki has every step in detail.
+You need Linux and an NVIDIA GPU (strongly recommended), plus one of two ways to run it:
+
+- **Docker**: Docker with the Compose v2 plugin. The simplest if you already use Docker.
+- **Native**: no Docker and no root, nothing installed system-wide. Everything runs as plain processes from one folder with its own Python, PostgreSQL, Redis and web server. Building it needs `uv`, `gh`, `curl`, `make`, a C compiler and Node 22 for the frontend (`cargo` too for tinyasr). About 3.7 GB instead of 23 GB of images, and it starts in about 2 s. This is how my own site runs. See [docs/NATIVE.md](docs/NATIVE.md).
+
+The models run outside both: [llama-swap](https://github.com/mostlygeek/llama-swap) behind [opencode-local-gate](https://github.com/Somnius/opencode-local-gate) (what I use, set up in [docs/LOCAL_GATE.md](docs/LOCAL_GATE.md)), or [LM Studio](https://lmstudio.ai/). The [Installation](https://github.com/Somnius/shadowrealms-ai/wiki/Installation) page in the wiki has every step in detail.
 
 1. Clone the repository and create your config:
 
@@ -136,60 +144,78 @@ cp backend/invites.template.json backend/invites.json
 python3 scripts/generate_secret_key.py
 ```
 
-2. Edit `.env`: put your own keys in `FLASK_SECRET_KEY` and `JWT_SECRET_KEY`, and generate `POSTGRES_USER` and `POSTGRES_PASSWORD` ([how](docs/POSTGRESQL_ENV_SETUP.md)). Never keep the template values.
-3. Edit `backend/invites.json`: replace the example codes with your own random ones and keep one admin code for yourself. Registration needs an invite code.
-4. Download `llama-krikri-8b-instruct` and `text-embedding-bge-m3` in LM Studio, then load them. `gemma-4-e2b` is an optional smaller English chat model (`lms get gemma-4-e2b --gguf -y`).
+2. Edit `.env`: put your own keys in `FLASK_SECRET_KEY` and `JWT_SECRET_KEY`, and generate `POSTGRES_USER` and `POSTGRES_PASSWORD` ([how](docs/POSTGRESQL_ENV_SETUP.md)). Never keep the template values. On the native install, `native/setup.sh` (step 5) makes its own settings with fresh secrets in `~/.local/share/shadowrealms/settings.env` (the native `.env`, same keys), so edit that one after step 5 instead.
+3. Edit the invite codes: replace the example codes with your own random ones and keep one admin code for yourself. Registration needs an invite code. Docker reads `backend/invites.json`, the native install `~/.local/share/shadowrealms/invites.json` (made in step 5).
+4. The models: Krikri (`llama-krikri-8b-instruct`) for Greek, bge-m3 for embeddings, and an English model (Strata Qwen4-35B-A3B with the gate; any chat model works).
+   - **With the gate:** set up llama-swap with the example config in opencode-local-gate, and put the settings block from [docs/LOCAL_GATE.md](docs/LOCAL_GATE.md#setup) in `.env` (or `settings.env`): `LM_STUDIO_URL` pointing at the gate, `LM_STUDIO_MODEL=strata-qwen4`, `LOCAL_GATE_SESSION`, `EMBEDDING_URL`, and the longer timeouts for a cold model load. Nothing is preloaded; each model loads on its first request.
+   - **With LM Studio:** download and load them there:
 
 ```bash
 lms server start
-lms load llama-krikri-8b-instruct -y --context-length 32768   # Storyteller, English and Greek (32k: ~12 GB VRAM; use 16384 on smaller cards)
-lms load text-embedding-bge-m3 -y       # memory and rule-book embeddings
-ollama pull llama3.2:3b                 # utility model
+lms load llama-krikri-8b-instruct -y --context-length 32768   # 32k: ~12 GB VRAM; use 16384 on smaller cards
+lms load text-embedding-bge-m3 -y
 ```
 
-5. Start the stack and build the frontend:
+5. Start it.
+
+   **Docker:**
 
 ```bash
 ./site.sh start
 ./scripts/build-frontend.sh
 ```
 
-After that, `./site.sh start` is all you need after a reboot; `./site.sh status`, `stop` and `logs` are there too, `./site.sh autostart off` keeps the containers from starting on their own, and `./site.sh gui` opens a small window with all of it. See [RUNNING.md](RUNNING.md).
+   **Native:**
 
-6. Optional, for the voice: set `SPEECH_SECRET` in `.env` and start the speech container with `docker compose --profile voice up -d speech` (an NVIDIA GPU for transcription; the voices run on the CPU). See [docs/VOICE.md](docs/VOICE.md).
+```bash
+(cd frontend && npm ci && npm run build)   # or ./scripts/build-frontend.sh if you have Docker
+native/build.sh --voice     # the runtime in ~/.local/share/shadowrealms (drop --voice for no speech; tinyasr needs cargo, without it Whisper does all the transcribing)
+native/setup.sh             # settings with fresh secrets, an empty database, and the built frontend
+./site.sh mode native       # make site.sh drive the native install
+./site.sh start
+```
 
-7. Open http://localhost, register with your admin invite code (passwords need 12+ characters), create a chronicle, and type `/ai health` in its chat to check LM Studio, Ollama and ChromaDB.
+   Moving an existing Docker install over instead: leave Docker running and use `native/setup.sh --from-docker .` with other ports, since Docker holds the defaults. It copies the settings, database, ChromaDB, voice clips and invite codes, and only reads the Docker install. The exact command is in [docs/NATIVE.md](docs/NATIVE.md#install).
 
-For development, `docker compose --profile dev up -d frontend` starts the live-reload frontend (point nginx at it, see [docs/DOCKER_ENV_SETUP.md](docs/DOCKER_ENV_SETUP.md)), and `APP_SERVER=flask` with `FLASK_ENV=development` in `.env` runs the Flask dev server instead of gunicorn. Don't use the dev server on anything reachable from outside.
+   After that, `./site.sh start` is all you need, for either install; `./site.sh status`, `stop` and `logs` are there too, `./site.sh gui` opens a small window with all of it, and `./site.sh install-launcher` adds it to the app launcher. The native install never starts on its own; for Docker, `./site.sh autostart off` does the same. See [RUNNING.md](RUNNING.md).
+
+6. Optional, for the voice: on Docker, set `SPEECH_SECRET` in `.env` and run `docker compose --profile voice up -d speech`. The native install starts the speech service on its own when it's built with `--voice` (a fresh `setup.sh` already set a `SPEECH_SECRET`; with `--from-docker` it keeps the one from `.env`). See [docs/VOICE.md](docs/VOICE.md).
+
+7. Open http://localhost on Docker, or http://localhost:8080 on the native install (`SR_HTTP_PORT` in `settings.env`), register with your admin invite code (passwords need 12+ characters), create a chronicle, and type `/ai health` in its chat to check the models and ChromaDB.
+
+Ollama is optional. On Docker, `llama3.2:3b` on Ollama is the last fallback and the default utility model while `OLLAMA_URL` is set (it is in the template); set it empty in `.env` and nothing uses it. The native install leaves it off unless `SR_OLLAMA_URL` is set in `settings.env`.
+
+For development, `docker compose --profile dev up -d frontend` starts the live-reload frontend (on Docker: point nginx at it, see [docs/DOCKER_ENV_SETUP.md](docs/DOCKER_ENV_SETUP.md)), and `APP_SERVER=flask` with `FLASK_ENV=development` runs the Flask dev server instead of gunicorn. Don't use the dev server on anything reachable from outside.
 
 ## Models and hardware
 
 | Role | Default | Where to change it |
 |---|---|---|
-| Storyteller (English) | the model LM Studio has loaded | Admin, AI system, or `LM_STUDIO_MODEL` |
-| Storyteller (Greek) | `llama-krikri-8b-instruct` (LM Studio) | Admin, AI system, or `STORYTELLER_EL_MODEL` |
-| Utility | `llama3.2:3b` (Ollama) | Admin, AI system, or `UTILITY_PROVIDER` and `UTILITY_MODEL` |
-| Classifier | Laya if its model is in `data/laya/model`, otherwise the loaded LM Studio model | Admin, AI system (also Typesafe Jev with a key) |
-| Embeddings | `text-embedding-bge-m3` (LM Studio) | `EMBEDDING_MODEL` (the collections are re-embedded at the next start) |
-| Translator | `llama-krikri-8b-instruct` (LM Studio) | Admin, AI system |
-| Voices | Piper (English: lessac, ryan, alan, jenny, cori) and Pocket TTS Greek (kostas, spyros, eleni, athina; Piper rapunzelina as fallback) | the `speech` container, catalog in `speech/app/catalog.py` |
-| Transcription | faster-whisper `large-v3-turbo` (int8_float16, GPU), checked by Laya-words | `VOICE_STT_MODEL`, `VOICE_TRANSCRIPT_CHECK` |
+| Storyteller and chronicler (English) | Strata Qwen4-35B-A3B (`strata-qwen4`) through the gate; with LM Studio, the model it has loaded | Admin, AI system, or `LM_STUDIO_MODEL` |
+| Storyteller and chronicler (Greek) | `llama-krikri-8b-instruct`, then the English model as fallback | Admin, AI system, or `STORYTELLER_EL_MODEL` |
+| Helper calls (dice, combat, slash helpers) | the Storyteller model of the table's language, already loaded | follows the two Storyteller roles |
+| Utility (calls that ask for it by name) | the loaded model; `llama3.2:3b` on Ollama on Docker while `OLLAMA_URL` is set | Admin, AI system, or `UTILITY_PROVIDER` and `UTILITY_MODEL` |
+| Classifier | Laya if its model is in `data/laya/model` (native: `SR_MODELS_DIR/laya/model`), otherwise the loaded model | Admin, AI system (also Typesafe Jev with a key) |
+| Embeddings | bge-m3, on the CPU through llama-swap (or `text-embedding-bge-m3` in LM Studio) | `EMBEDDING_URL`, `EMBEDDING_MODEL` (the collections are re-embedded at the next start if the model changes) |
+| Translator | `llama-krikri-8b-instruct` | Admin, AI system |
+| Voices | Piper (English: lessac, ryan, alan, jenny, cori) and Pocket TTS Greek (kostas, spyros, eleni, athina; Piper rapunzelina as fallback) | the speech service, catalog in `speech/app/catalog.py` |
+| Transcription | faster-whisper `large-v3-turbo` on the GPU; on the native install tinyasr on the CPU (Greek and English models) first, with Whisper as fallback; checked by Laya-words | Admin, AI system, Speech recognition; `VOICE_STT_ENGINE`, `VOICE_STT_MODEL`, `VOICE_TRANSCRIPT_CHECK` |
 
-- It's developed on Linux with a 16 GB NVIDIA GPU. Krikri needs about 5 GB of VRAM.
-- If something else holds the GPU, load only Krikri in LM Studio: the English role follows the loaded model, so Krikri then answers in both languages.
-- A Storyteller reply gets 45 seconds per model and 55 seconds in total before it falls back (`STORYTELLER_ATTEMPT_TIMEOUT`, `STORYTELLER_TIME_BUDGET`).
+- It's developed on Linux with a 16 GB NVIDIA GPU (RTX 4080 SUPER) and 62 GB of RAM. Krikri takes about 6 GB of VRAM (7.7 GB in use with the desktop); Qwen4 takes nearly the whole card (15.5 GB in use) and about 52 GB of RAM in total while it's loaded, and stops after 5 idle minutes. Idle, with no model loaded, the whole site adds about 1 GB of RAM.
+- With less hardware, use Krikri for both languages: set the English role to it in Admin, AI system.
+- A Storyteller reply gets 45 seconds per model and 55 seconds in total before it falls back (`STORYTELLER_ATTEMPT_TIMEOUT`, `STORYTELLER_TIME_BUDGET`); with the gate, use 75 and 85, so a cold Qwen4 load (about 20 s) still fits.
 - More in the wiki's [AI Models](https://github.com/Somnius/shadowrealms-ai/wiki/AI-Models) page and [docs/AI_SYSTEMS.md](docs/AI_SYSTEMS.md).
 
 ## Tech stack
 
 | | |
 |---|---|
-| Voice | [Piper](https://pypi.org/project/piper-tts/) and [Pocket TTS](https://huggingface.co/myned-ai/pocket-tts-greek) for speech, [faster-whisper](https://github.com/SYSTRAN/faster-whisper) for transcription, Laya-words on ONNX Runtime for the transcript check, FastAPI, Opus recordings |
-| AI models | Llama-Krikri 8B for the Greek Storyteller and any model in [LM Studio](https://lmstudio.ai) for English; Llama 3.2 3B on [Ollama](https://ollama.com) for utility calls; bge-m3 embeddings; **Laya**, our own fine-tuned mmBERT chat classifier on ONNX Runtime (CPU); optional Anthropic / OpenAI / Typesafe Jev with an admin-set key |
+| Voice | [Piper](https://pypi.org/project/piper-tts/) and [Pocket TTS](https://huggingface.co/myned-ai/pocket-tts-greek) for speech, [tinyasr](https://github.com/dkaraush/tinyasr) (CPU) and [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (GPU) for transcription, Laya-words on ONNX Runtime for the transcript check, FastAPI, Opus recordings |
+| AI models | Strata Qwen4-35B-A3B for English and Llama-Krikri 8B for Greek, on [llama-swap](https://github.com/mostlygeek/llama-swap) behind [opencode-local-gate](https://github.com/Somnius/opencode-local-gate) or in [LM Studio](https://lmstudio.ai); bge-m3 embeddings; **Laya**, our own fine-tuned mmBERT chat classifier on ONNX Runtime (CPU); optional Anthropic / OpenAI / Typesafe Jev with an admin-set key |
 | Memory and rules search | RAG on ChromaDB 1.5.9 with bge-m3 |
 | Backend | Python 3.12, Flask 3.1 on gunicorn 26, PostgreSQL 16, Redis 7, server-sent events |
 | Frontend | React 18, Vite 8, react-router 7, motion, i18next (English and Greek), DOMPurify, d3, own SVG design system |
-| Infrastructure | Docker Compose (the voice in its own `speech` container, `--profile voice`), nginx with a strict CSP, NVIDIA container runtime |
+| Infrastructure | Two installs from the same tree: native (uv-built Python 3.12 venvs, portable PostgreSQL 16 and Redis 7, Caddy, static ffmpeg, all under one folder, no root) or Docker Compose (nginx, NVIDIA container runtime for the voice). `site.sh` drives either |
 | Quality and security | GitHub Actions (pytest, Jest, ESLint, schema checks), CodeQL, Dependabot, branch protection |
 
 The full list with versions, how Laya was trained, and how each release was built: [docs/TECH_STACK.md](docs/TECH_STACK.md).
@@ -202,6 +228,7 @@ The full list with versions, how Laya was trained, and how each release was buil
 - [SPEC.md](SPEC.md): the system specification: roles, rules, visibility, architecture, API and data model
 - [docs/README.md](docs/README.md): index of everything in `docs/`
 - [docs/TECH_STACK.md](docs/TECH_STACK.md): the AI models, technologies and tools used
+- [docs/NATIVE.md](docs/NATIVE.md): the native install without Docker: what replaces each container, how to install or move over, disk, start time and speed measured side by side
 - [docs/LOCAL_GATE.md](docs/LOCAL_GATE.md): running the models through llama-swap and opencode-local-gate instead of LM Studio, with speed charts
 - Wiki: [Installation](https://github.com/Somnius/shadowrealms-ai/wiki/Installation), [Configuration](https://github.com/Somnius/shadowrealms-ai/wiki/Configuration), [Rules Editions](https://github.com/Somnius/shadowrealms-ai/wiki/Rules-Editions), [AI Models](https://github.com/Somnius/shadowrealms-ai/wiki/AI-Models), [Architecture](https://github.com/Somnius/shadowrealms-ai/wiki/Architecture), [Security](https://github.com/Somnius/shadowrealms-ai/wiki/Security), [Troubleshooting](https://github.com/Somnius/shadowrealms-ai/wiki/Troubleshooting)
 - [docs/CHANGELOG.md](docs/CHANGELOG.md): every release

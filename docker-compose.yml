@@ -69,7 +69,8 @@ services:
       - LM_STUDIO_TIMEOUT=${LM_STUDIO_TIMEOUT:-120}
       # "none" disables thinking on reasoning models (Gemma 4); empty = model default
       - LM_STUDIO_REASONING_EFFORT=${LM_STUDIO_REASONING_EFFORT:-}
-      - OLLAMA_URL=http://localhost:11434
+      # empty in .env turns Ollama off (no fallback to it, utility uses the loaded model)
+      - OLLAMA_URL=${OLLAMA_URL-http://localhost:11434}
       - OLLAMA_MODEL=${OLLAMA_MODEL:-llama3.2:3b}
       - OLLAMA_TIMEOUT=${OLLAMA_TIMEOUT:-30}
       # Phase 2 AI (docs/AI_SYSTEMS.md). Roles/keys are set in the admin panel; these are defaults.

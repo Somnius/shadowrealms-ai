@@ -49,11 +49,21 @@ need_docker() {
   exit 1
 }
 
+site_url() {
+  local port=80
+  if native_mode; then
+    port=$(sed -n 's/^SR_HTTP_PORT=//p' "${SR_NATIVE_HOME:-$HOME/.local/share/shadowrealms}/settings.env" 2>/dev/null | tail -1)
+    port=${port:-8080}
+  fi
+  [ "$port" = 80 ] && echo "http://localhost/" || echo "http://localhost:$port/"
+}
+
 site_answer() {
-  local code version
-  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://localhost/ || true)
-  version=$(curl -s --max-time 5 http://localhost/api/version | sed -n 's/.*"version":"\([^"]*\)".*/\1/p' || true)
-  echo "Site: http://localhost/ -> ${code:-no answer}${version:+, backend $version}"
+  local code version url
+  url=$(site_url)
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$url" || true)
+  version=$(curl -s --max-time 5 "${url}api/version" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p' || true)
+  echo "Site: $url -> ${code:-no answer}${version:+, backend $version}"
 }
 
 uses_gate() { [ -f .env ] && grep -q '^LOCAL_GATE_SESSION=.\+' .env; }
@@ -205,7 +215,7 @@ gui() {
       "Stop" "stop the site (data is kept)" \
       "Restart" "stop, then start" \
       "Status" "containers, site, AI servers" \
-      "Open site" "http://localhost in the browser" \
+      "Open site" "the site in the browser" \
       "Autostart on" "come back whenever Docker starts" \
       "Autostart off" "start only from here" \
       2>/dev/null) || return 0
@@ -214,7 +224,7 @@ gui() {
       "Stop") zenity --question --title "ShadowRealms" --text "Stop the site? Nobody can play until it is started again." 2>/dev/null && gui_run stop ;;
       "Restart") gui_run restart ;;
       "Status") "$ROOT/site.sh" status 2>&1 | zenity --text-info --title "ShadowRealms status" --width 560 --height 400 2>/dev/null || true ;;
-      "Open site") xdg-open http://localhost/ >/dev/null 2>&1 & ;;
+      "Open site") xdg-open "$(site_url)" >/dev/null 2>&1 & ;;
       "Autostart on") gui_run autostart on ;;
       "Autostart off") gui_run autostart off ;;
       *) return 0 ;;

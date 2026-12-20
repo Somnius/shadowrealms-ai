@@ -1,6 +1,6 @@
 # Tech stack
 
-Everything ShadowRealms AI runs on, the AI models it uses, and the tools it was built with. Versions are the ones in use at v0.10.0 (2026-10-04). Where they're set: `docker-compose.yml`, `backend/requirements.txt`, `frontend/package.json`, the Dockerfiles.
+Everything ShadowRealms AI runs on, the AI models it uses, and the tools it was built with. Versions are the ones in use at v0.10.0 (2026-10-04), with the model, install and transcription rows updated for 0.34.0 (2026-12-20). Where they're set: `docker-compose.yml`, `backend/requirements.txt`, `frontend/package.json`, the Dockerfiles.
 
 ## AI
 
@@ -8,20 +8,20 @@ Everything ShadowRealms AI runs on, the AI models it uses, and the tools it was 
 
 | Role | Model | Runs on | Notes |
 |---|---|---|---|
-| Storyteller (English) | whatever model LM Studio has loaded (on the maintainer's machine: `llama-krikri-8b-instruct`) | [LM Studio](https://lmstudio.ai), host GPU | Set per role in Admin → AI system |
-| Storyteller (Greek) | `llama-krikri-8b-instruct` (Llama-Krikri by ILSP) | LM Studio | Chosen because it writes clean Greek; Gemma 4 E2B answered Greek prompts in English in tests |
-| Utility (dice, combat helpers) | `llama3.2:3b` | [Ollama](https://ollama.com), host | |
-| Embeddings (memory, rule-book search) | `text-embedding-bge-m3` ([BAAI bge-m3](https://huggingface.co/BAAI/bge-m3)), 1024 dims | LM Studio | Multilingual: English, Greek and across the two |
+| Storyteller and chronicler (English) | Strata Qwen4-35B-A3B (`strata-qwen4`) | [llama-swap](https://github.com/mostlygeek/llama-swap) behind [opencode-local-gate](https://github.com/Somnius/opencode-local-gate), host GPU; or whatever [LM Studio](https://lmstudio.ai) has loaded | About 155 tok/s; set per role in Admin → AI system ([LOCAL_GATE.md](LOCAL_GATE.md)) |
+| Storyteller (Greek) | `llama-krikri-8b-instruct` (Llama-Krikri by ILSP) | llama-swap or LM Studio | Chosen because it writes clean Greek; Gemma 4 E2B answered Greek prompts in English in tests |
+| Helper calls (dice, combat) and utility | the Storyteller model of the table's language (Qwen4 or Krikri), already loaded | same as the Storyteller | On Docker, `llama3.2:3b` on [Ollama](https://ollama.com) stays the utility default and last fallback while `OLLAMA_URL` is set; it got every dice pool wrong in tests |
+| Embeddings (memory, rule-book search) | bge-m3 ([BAAI bge-m3](https://huggingface.co/BAAI/bge-m3)), 1024 dims | llama-swap on the CPU (stays loaded), or LM Studio | Multilingual: English, Greek and across the two |
 | Chat classifier (OOC moderation, intent) | **Laya** (`laya-shadowrealms-chat`), a fine-tuned mmBERT-base (307M) | CPU, [ONNX Runtime](https://onnxruntime.ai) inside the backend | ~230 ms per message on 4 threads, no GPU |
 | Optional cloud | Anthropic (default `claude-sonnet-5-5`) and OpenAI (default `gpt-6.1-sol`) | Their APIs, with an admin-set key | Off by default; keys stored encrypted |
 | Optional classifier | Typesafe [Jev](https://typesafe.ai) (`jev-latest`) | Typesafe API, with a key | Alternative to Laya |
-| Translator (language override, transcript fixes) | `llama-krikri-8b-instruct` | LM Studio | Temperature 0, game-term glossary, names kept out of the text |
+| Translator (language override, transcript fixes) | `llama-krikri-8b-instruct` | llama-swap or LM Studio | Temperature 0, game-term glossary, names kept out of the text |
 | Voices, English | [Piper](https://pypi.org/project/piper-tts/) `en_US-lessac-medium`, `en_US-ryan-high`, `en_GB-alan-medium`, `en_GB-jenny_dioco-medium`, `en_GB-cori-high` | CPU, the `speech` container | Licences per voice in `speech/app/catalog.py` |
 | Voices, Greek | [Pocket TTS Greek](https://huggingface.co/myned-ai/pocket-tts-greek) (kostas, spyros, eleni, athina); Piper `el_GR-rapunzelina-medium` as fallback | CPU, the `speech` container | CC BY 4.0 / CC0 |
-| Transcription | [faster-whisper](https://github.com/SYSTRAN/faster-whisper) `large-v3-turbo`, int8_float16 | GPU, the `speech` container | Loaded when needed, unloaded after 10 idle minutes |
+| Transcription | [faster-whisper](https://github.com/SYSTRAN/faster-whisper) `large-v3-turbo`, int8_float16; on the native install [tinyasr](https://github.com/dkaraush/tinyasr) (Greek and English models) first, Whisper as fallback | Whisper on the GPU; tinyasr on the CPU (a separate GPL-3.0 program, not in the Docker image) | Engine picked in Admin → AI system; Whisper loads when needed, unloads after 10 idle minutes |
 | Transcript check | [Laya-words](https://huggingface.co/somniusx/recmeets-laya-words) (from RecMeets) | CPU, ONNX Runtime, the `speech` container | Marks probably misheard words; Krikri fixes only those |
 
-Fallbacks: cloud → the role's local model → LM Studio's loaded model → Ollama (and back). Details in [AI_SYSTEMS.md](AI_SYSTEMS.md).
+Fallbacks: cloud → the role's local model → the other local model (Ollama last, while `OLLAMA_URL` is set). Details in [AI_SYSTEMS.md](AI_SYSTEMS.md).
 
 ### How Laya was made
 
@@ -71,7 +71,8 @@ Fallbacks: cloud → the role's local model → LM Studio's loaded model → Oll
 | | |
 |---|---|
 | Containers | Docker Compose: nginx, backend, PostgreSQL, Redis, ChromaDB, monitoring; the `speech` container for the voice (`--profile voice`: FastAPI 0.143, piper-tts 1.8, pocket-tts 3.3, faster-whisper 1.2 on CTranslate2 4.8, PyAV for Opus); the frontend container only for development (`--profile dev`) |
-| Web server | nginx (`nginx:alpine`): serves the built frontend, proxies `/api`, strict Content-Security-Policy |
+| Web server | nginx (`nginx:alpine`) on Docker, Caddy 2.11 on the native install: serves the built frontend, proxies `/api`, strict Content-Security-Policy |
+| Native install | uv (python-build-standalone 3.12) venvs, PostgreSQL 16.16 (portable build), Redis 7.4 (built from source), Caddy, static ffmpeg; one folder, no root ([NATIVE.md](NATIVE.md)) |
 | GPU stats | monitoring container (Python 3.11, psutil, GPUtil, nvidia-ml-py) with the NVIDIA container runtime |
 | Public site | an nginx reverse proxy with Let's Encrypt TLS on a separate DietPi box in front of the machine running the stack |
 | Host | Linux (Arch-based Omarchy), AMD Ryzen 9 5950X, NVIDIA RTX 4080 SUPER 16 GB |

@@ -105,7 +105,7 @@ Open it from the hourglass button above the room list, or from the Downtime card
 - **Rules editions.** Every chronicle is **Classic** (oWoD Revised: Vampire, Werewolf, Mage) or **V5** (Vampire: The Masquerade 5th edition only), chosen at creation and locked. Each edition has its own dice engine, character forge and sheet, and rule-book search. See [rules/CLASSIC_REVISED.md](rules/CLASSIC_REVISED.md), [rules/V5.md](rules/V5.md), [dice-old-wod.md](dice-old-wod.md), [dice-v5.md](dice-v5.md) and [CHARACTER_SHEET_BLOCKS.md](CHARACTER_SHEET_BLOCKS.md).
 - **New app shell.** Real URLs: `/chronicles` (the hall), `/chronicles/new`, `/chronicles/:id` (chronicle settings), `/c/:id/:locationId` (play), `/profile`, `/profile/characters/new`, `/admin/:section`. Discord-style chat with grouped messages, unread counts, dice cards, slash command autocomplete and a **Speaking as** control; live updates over Server-Sent Events.
 - **English and Greek.** The whole interface in both languages, saved per account; the Storyteller answers in the player's language.
-- **AI.** Provider roles (LM Studio, Ollama, optional Anthropic / OpenAI keys), bge-m3 embeddings for English and Greek, the Laya classifier for OOC moderation. See [AI_SYSTEMS.md](AI_SYSTEMS.md).
+- **AI.** Provider roles (llama-swap behind the local gate or LM Studio, Ollama while `OLLAMA_URL` is set, optional Anthropic / OpenAI keys), bge-m3 embeddings for English and Greek, the Laya classifier for OOC moderation. See [AI_SYSTEMS.md](AI_SYSTEMS.md).
 - **Security.** Login hardening, server-side logout, rate limits, gunicorn and a production frontend build. See [SECURITY_MODEL.md](SECURITY_MODEL.md).
 
 ---

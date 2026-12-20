@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the native runtime for ShadowRealms under SR_HOME (default ~/dev/sr-native-run).
+# Builds the native runtime for ShadowRealms under SR_HOME (default ~/.local/share/shadowrealms).
 # Nothing is installed on the system: Python comes from python-build-standalone through uv, with
 # its own install dir and cache, and every download is checked against its published checksum.
 # Re-running it skips what is already there.
@@ -10,7 +10,7 @@
 # Needs: uv, gh (for GitHub downloads), curl, tar, make and a C compiler (Redis is built from source).
 set -euo pipefail
 
-SR_HOME="${SR_HOME:-$HOME/dev/sr-native-run}"
+SR_HOME="${SR_HOME:-$HOME/.local/share/shadowrealms}"
 REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 RT="$SR_HOME/runtime"; DL="$SR_HOME/downloads"
 PY=3.12

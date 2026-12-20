@@ -5,6 +5,8 @@
 
 This document consolidates all AI and memory system documentation for ShadowRealms AI.
 
+> Since 0.33 the models run on llama-swap behind opencode-local-gate (Qwen4 for English, Krikri for Greek, bge-m3 on the CPU): [LOCAL_GATE.md](LOCAL_GATE.md). Since 0.34 the native install has no Ollama, and helper calls go to the loaded model of the table's language: [NATIVE.md](NATIVE.md#no-ollama). Where this page says LM Studio, llama-swap works the same way.
+
 ---
 
 ## Table of Contents
@@ -43,7 +45,7 @@ Roles (admin panel → **Ai System → Models per role**, stored in `app_setting
 |---|---|---|
 | `storyteller_en` | Storyteller replies when the player writes English | LM Studio, model empty = the old behaviour: the admin "Chat model" override, else `LM_STUDIO_MODEL`, else the model LM Studio has loaded |
 | `storyteller_el` | Storyteller replies when the player writes Greek | LM Studio `llama-krikri-8b-instruct` (`STORYTELLER_EL_MODEL`) |
-| `utility` | Calls with no role whose task is dice/combat (as the old router did) | Ollama `llama3.2:3b` (`UTILITY_PROVIDER`, `UTILITY_MODEL`) |
+| `utility` | Calls that name it (since 0.34, calls with no role go to the Storyteller role of the table's language) | Ollama `llama3.2:3b` while `OLLAMA_URL` is set, otherwise the loaded model (`UTILITY_PROVIDER`, `UTILITY_MODEL`) |
 | `classifier` | The LLM-prompt fallback of the classifier (OOC check) | LM Studio, loaded model. Never falls back to Ollama (see below) |
 | `chronicler_el` | "The chronicle so far" for Greek chronicles ([CHRONICLE.md](CHRONICLE.md)) | LM Studio `llama-krikri-8b-instruct` (`CHRONICLER_EL_MODEL`). Never falls back to Ollama; streamed (`on_token`, `stream_options.include_usage`) with a JSON schema in `response_format`; an overflow is never trimmed (`shrink=False`): the night is split instead |
 | `chronicler_en` | "The chronicle so far" for English chronicles | LM Studio, loaded model (`CHRONICLER_EN_MODEL` to pin one). Same rules as `chronicler_el` |
