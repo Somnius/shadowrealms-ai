@@ -53,7 +53,7 @@ class LMStudioEmbeddingFunction(EmbeddingFunction):
     """Chroma embedding function backed by services.embedding_service (LM Studio)."""
 
     def __init__(self, model: Optional[str] = None, url: Optional[str] = None, service: Optional[EmbeddingService] = None):
-        cfg = {"LM_STUDIO_URL": url} if url else {}
+        cfg = {"EMBEDDING_URL": url} if url else {}  # an explicit server wins over the env
         self.service = service or EmbeddingService(cfg)
         if model:
             self.service.embedding_model = model

@@ -104,7 +104,7 @@ class Provider:
         try:
             text = self.generate(
                 [{"role": "user", "content": "Reply with the single word: ready"}],
-                {"model": model, "max_tokens": 16, "temperature": 0.0, "timeout": 30},
+                {"model": model, "max_tokens": 16, "temperature": 0.0, "timeout": 75},  # room for a cold load
             )
             return {"ok": True, "detail": text.strip()[:80], "model": model}
         except ProviderError as e:
@@ -117,11 +117,15 @@ class Provider:
 class LMStudioProvider(Provider):
     name = "lm_studio"
 
-    def __init__(self, base_url: str, api_key: str = "", reasoning_effort: str = "", timeout: int = 120):
+    def __init__(self, base_url: str, api_key: str = "", reasoning_effort: str = "", timeout: int = 120,
+                 gate_session: str = ""):
         self.base_url = (base_url or "http://localhost:1234").rstrip("/")
         self.api_key = (api_key or "").strip()
         self.reasoning_effort = (reasoning_effort or "").strip()
         self.timeout = timeout
+        # A local gate in front of llama-swap (opencode-local-gate, LOCAL_GATE_SESSION) queues requests per
+        # session header, so the site gets its own turn instead of sharing one with every headerless client.
+        self.gate_session = (gate_session or "").strip()
 
     def default_model(self) -> str:
         from services.lm_studio_model import resolve_lm_studio_model_id
@@ -143,6 +147,10 @@ class LMStudioProvider(Provider):
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
+        if self.gate_session:
+            # Players are waiting: go ahead of coding sessions, but only between their requests (priority),
+            # and hand the gate straight back after this one (one-shot).
+            headers.update({"x-opencode-session": self.gate_session, "x-oc-priority": "1", "x-oc-oneshot": "1"})
         if params.get("on_token"):
             return self._stream(payload, headers, params)
         r = _post(f"{self.base_url}/v1/chat/completions", payload, headers, params.get("timeout") or self.timeout)

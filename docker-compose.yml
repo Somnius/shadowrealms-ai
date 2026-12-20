@@ -59,7 +59,9 @@ services:
       - LOG_LEVEL=INFO
       - LOG_FILE=/app/logs/backend.log
       # LLM Service Configuration
-      - LM_STUDIO_URL=http://localhost:1234
+      - LM_STUDIO_URL=${LM_STUDIO_URL:-http://localhost:1234}
+      - LOCAL_GATE_SESSION=${LOCAL_GATE_SESSION:-}
+      - EMBEDDING_URL=${EMBEDDING_URL:-}
       - LM_STUDIO_API_KEY=${LM_STUDIO_API_KEY:-}
       # auto / empty = prefer loaded LLM via GET /api/v1/models, else GET /v1/models (see lm_studio_model.py)
       - LM_STUDIO_MODEL=${LM_STUDIO_MODEL:-auto}
