@@ -201,6 +201,13 @@ def start_background_jobs(app):
         start_nightly()
     except Exception as e:  # noqa: BLE001
         logger.warning("Could not start the chronicle nightly run: %s", e)
+    # Nightly backup (native install, docs/BACKUPS.md)
+    try:
+        from services.backups import start_nightly
+
+        start_nightly()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Could not start the nightly backup: %s", e)
 
 def test_main_application():
     """Standalone test function for Main Application"""

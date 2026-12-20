@@ -1,0 +1,193 @@
+"""
+Backups from the admin panel and the nightly run (docs/BACKUPS.md). Both call scripts/sr-backup.sh,
+the same script an admin runs by hand; restore is only done with that script, never from here.
+
+The panel can back up now, list, download and delete. A backup made with --with-secrets is never
+listed for download. The nightly run (SR_BACKUP_NIGHTLY, on by default on the native install) makes
+a "-nightly" backup once a day after SR_BACKUP_HOUR (default 4) and keeps the newest SR_BACKUP_KEEP (7).
+
+On the Docker install the backend container can't reach the database container's pg_dump, so there
+the panel only lists and downloads; backups are made with the script on the host.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import subprocess
+import threading
+import time
+from datetime import datetime
+from typing import Dict, List, Optional
+
+logger = logging.getLogger(__name__)
+
+NAME_RE = re.compile(r"^sr-(native|docker)-[0-9]{8}-[0-9]{6}(-[a-z0-9-]{1,32})?\.tar$")
+SCRIPT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "scripts", "sr-backup.sh"))
+
+
+def mode() -> str:
+    return "native" if (os.environ.get("SR_BACKUP_MODE") or "") == "native" else "docker"
+
+
+def backup_dir() -> str:
+    d = os.environ.get("SR_BACKUP_DIR")
+    if d:
+        return d
+    if mode() == "native":
+        home = os.environ.get("SR_HOME") or os.path.expanduser("~/.local/share/shadowrealms")
+        return os.path.join(home, "backups")
+    return os.path.abspath(os.path.join(os.path.dirname(SCRIPT), "..", "data", "backups"))
+
+
+def can_create() -> bool:
+    return mode() == "native" and os.access(SCRIPT, os.X_OK)
+
+
+def valid_name(name: str) -> bool:
+    return bool(name) and bool(NAME_RE.match(name))
+
+
+def downloadable(name: str) -> bool:
+    return valid_name(name) and not name.endswith("-secrets.tar")
+
+
+def path_of(name: str) -> Optional[str]:
+    """The file for a valid backup name, or None. Names never contain a path."""
+    if not valid_name(name):
+        return None
+    p = os.path.join(backup_dir(), name)
+    return p if os.path.isfile(p) else None
+
+
+def list_backups() -> List[Dict]:
+    d = backup_dir()
+    out = []
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return []
+    for n in names:
+        if not valid_name(n):
+            continue
+        st = os.stat(os.path.join(d, n))
+        out.append({
+            "name": n,
+            "size": st.st_size,
+            "created": datetime.fromtimestamp(st.st_mtime).isoformat(timespec="seconds"),
+            "nightly": n.endswith("-nightly.tar"),
+            "secrets": n.endswith("-secrets.tar"),
+            "downloadable": downloadable(n),
+        })
+    out.sort(key=lambda b: b["name"], reverse=True)
+    return out
+
+
+_status: Dict = {"running": False, "last": None, "error": None}
+_status_lock = threading.Lock()
+
+
+def status() -> Dict:
+    with _status_lock:
+        return dict(_status)
+
+
+def _run(args: List[str], timeout: int = 1800) -> subprocess.CompletedProcess:
+    env = dict(os.environ)
+    env["SR_BACKUP_MODE"] = mode()
+    return subprocess.run([SCRIPT, *args], capture_output=True, text=True, timeout=timeout, env=env)
+
+
+def _create_job(tag: str) -> None:
+    try:
+        r = _run(["create", "--tag", tag])
+        with _status_lock:
+            if r.returncode == 0:
+                _status.update(last=(r.stdout.strip().split() or [None])[0], error=None)
+            else:
+                _status.update(error=(r.stderr.strip().splitlines() or ["backup failed"])[-1][:200])
+    except Exception as e:  # noqa: BLE001
+        with _status_lock:
+            _status.update(error=type(e).__name__)
+    finally:
+        with _status_lock:
+            _status["running"] = False
+
+
+def start_create(tag: str = "manual") -> bool:
+    """Start a backup in the background; False if one is already running."""
+    with _status_lock:
+        if _status["running"]:
+            return False
+        _status.update(running=True, error=None)
+    threading.Thread(target=_create_job, args=(tag,), name="backup", daemon=True).start()
+    return True
+
+
+def delete(name: str) -> bool:
+    p = path_of(name)
+    if not p:
+        return False
+    os.remove(p)
+    return True
+
+
+# ---- nightly -----------------------------------------------------------------------------------
+
+def nightly_on() -> bool:
+    v = (os.environ.get("SR_BACKUP_NIGHTLY") or "").strip().lower()
+    if v in ("0", "false", "off", "no"):
+        return False
+    return can_create()
+
+
+def _hour() -> int:
+    try:
+        return min(23, max(0, int(os.environ.get("SR_BACKUP_HOUR", "4"))))
+    except ValueError:
+        return 4
+
+
+def _keep() -> int:
+    try:
+        return max(1, int(os.environ.get("SR_BACKUP_KEEP", "7")))
+    except ValueError:
+        return 7
+
+
+def nightly_due(now: datetime, backups: List[Dict], hour: int) -> bool:
+    """Due once a day: past `hour`, and no nightly backup made today after that hour."""
+    if now.hour < hour:
+        return False
+    today = now.strftime("%Y%m%d")
+    for b in backups:
+        if b["nightly"] and b["name"].split("-")[2] == today:
+            return False
+    return True
+
+
+def _loop() -> None:
+    while True:
+        try:
+            if nightly_on() and not status()["running"] and nightly_due(datetime.now(), list_backups(), _hour()):
+                with _status_lock:
+                    _status.update(running=True, error=None)
+                _create_job("nightly")
+                _run(["prune", str(_keep())], timeout=120)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("nightly backup: %s", type(e).__name__)
+        time.sleep(600)
+
+
+_started = False
+
+
+def start_nightly() -> bool:
+    """One thread, in the first gunicorn worker only (main.start_background_jobs)."""
+    global _started
+    if _started or not nightly_on():
+        return False
+    _started = True
+    threading.Thread(target=_loop, name="backup-nightly", daemon=True).start()
+    return True

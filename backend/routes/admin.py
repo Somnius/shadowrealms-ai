@@ -1672,3 +1672,53 @@ def list_auth_events():
     out = [public_auth_event(dict(r)) for r in rows[:query['limit']]]
     return jsonify({'events': out, 'limit': query['limit'], 'offset': query['offset'],
                     'has_more': has_more}), 200
+
+
+# ---- Backups (docs/BACKUPS.md): back up now, list, download, delete. Restore is only done with
+# scripts/sr-backup.sh on the server.
+
+@bp.route('/backups', methods=['GET'])
+@require_admin()
+def admin_backups_list():
+    from services import backups
+    return jsonify({
+        'backups': backups.list_backups(),
+        'status': backups.status(),
+        'can_create': backups.can_create(),
+        'install': backups.mode(),
+        'nightly': backups.nightly_on(),
+    }), 200
+
+
+@bp.route('/backups', methods=['POST'])
+@require_admin()
+def admin_backups_create():
+    from services import backups
+    if not backups.can_create():
+        return jsonify({'error': 'On this install, make backups with scripts/sr-backup.sh on the server'}), 409
+    if not backups.start_create('manual'):
+        return jsonify({'error': 'A backup is already running'}), 409
+    log_moderation_action(None, int(get_jwt_identity()), 'backup_create', {})
+    return jsonify({'started': True}), 202
+
+
+@bp.route('/backups/<name>/download', methods=['GET'])
+@require_admin()
+def admin_backups_download(name):
+    from flask import send_file
+    from services import backups
+    p = backups.path_of(name)
+    if not p or not backups.downloadable(name):
+        return jsonify({'error': 'Not found'}), 404
+    log_moderation_action(None, int(get_jwt_identity()), 'backup_download', {'name': name})
+    return send_file(p, as_attachment=True, download_name=name, mimetype='application/x-tar')
+
+
+@bp.route('/backups/<name>', methods=['DELETE'])
+@require_admin()
+def admin_backups_delete(name):
+    from services import backups
+    if not backups.delete(name):
+        return jsonify({'error': 'Not found'}), 404
+    log_moderation_action(None, int(get_jwt_identity()), 'backup_delete', {'name': name})
+    return jsonify({'deleted': name}), 200

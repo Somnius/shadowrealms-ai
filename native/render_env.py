@@ -77,6 +77,9 @@ def main(home):
         "FORWARDED_ALLOW_IPS": "127.0.0.1,::1",
         # settings.env is the whole config: never also read the repo's Docker .env (config.py)
         "SR_NO_DOTENV": "1",
+        # backups from the admin panel and the nightly run (scripts/sr-backup.sh, docs/BACKUPS.md)
+        "SR_HOME": home,
+        "SR_BACKUP_MODE": "native",
         "SR_INVITES_FILE": os.path.join(home, "invites.json"),
         # No Ollama on the native install: nothing falls back to it and the utility role uses the
         # loaded model (docs/NATIVE.md). SR_OLLAMA_URL in settings.env brings it back.
