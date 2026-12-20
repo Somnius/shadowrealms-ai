@@ -684,19 +684,26 @@ def get_or_update_campaign(campaign_id):
                     403,
                 )
         
-        # Get campaign context from RAG
-        rag_service = get_rag_service()
-        context = rag_service.get_campaign_context(campaign_id)
-        
-        campaign['context'] = context
-        
         cursor.close()
         conn.close()
-        
+
+        # The RAG context is only fetched on request (?context=1): the app never reads it, and the
+        # embeddings call could hold a page load for minutes when the model server is busy. It runs
+        # after the DB connection is closed, and a failure just leaves it out.
+        if request.args.get('context') == '1':
+            try:
+                campaign['context'] = get_rag_service().get_campaign_context(campaign_id)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("campaign %s context skipped: %s", campaign_id, type(e).__name__)
+
         return jsonify(campaign), 200
         
     except Exception as e:
         logger.error(f"Error getting campaign: {e}")
+        try:
+            conn.close()  # not left open until garbage collection (closing twice is harmless)
+        except Exception:  # noqa: BLE001  (conn may not exist yet)
+            pass
         return jsonify({'error': 'Failed to get campaign'}), 500
 
 @campaigns_bp.route('/<int:campaign_id>/stats', methods=['GET'])
