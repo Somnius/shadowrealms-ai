@@ -20,11 +20,14 @@ class PerformanceMode(Enum):
     MEDIUM = "medium"  # Balanced performance
     SLOW = "slow"      # Efficient mode, basic responses
 
+# Written by monitoring/monitor.py. /app/logs in Docker; the native setup sets SR_STATUS_FILE.
+STATUS_FILE = os.environ.get("SR_STATUS_FILE", "/app/logs/system_status.json")
+
 class GPUMonitorService:
     """Service for GPU monitoring and AI performance optimization"""
     
     def __init__(self):
-        self.status_file = "/app/logs/system_status.json"
+        self.status_file = STATUS_FILE
         self.last_status = None
         self.last_update = None
         self.cache_duration = timedelta(seconds=10)  # Cache status for 10 seconds
@@ -34,7 +37,7 @@ class GPUMonitorService:
         """Get current system status from monitoring service"""
         try:
             # Read status from monitoring service
-            status_file = "/app/logs/system_status.json"
+            status_file = STATUS_FILE
             
             if os.path.exists(status_file):
                 with open(status_file, 'r') as f:

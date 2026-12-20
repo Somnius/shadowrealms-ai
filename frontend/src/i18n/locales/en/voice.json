@@ -251,5 +251,29 @@
     "freeExplain": "Free tier: no cost, but Google may use the text sent to it to improve its products.",
     "paidExplain": "Paid tier: Google does not use the text to improve its products; use is billed to the key’s Google project. Which tier applies depends on that project’s billing, not on this setting.",
     "optIn": "Each chronicle must also turn on “Use cloud voices” in Chronicle settings → Voice. If Gemini fails, times out or is rate-limited, that line is spoken by the local voices."
+  },
+  "sttEngine": {
+    "adminTitle": "Speech recognition",
+    "loadFailed": "Could not read the speech recognition settings.",
+    "engine": "Engine",
+    "auto": "Auto: tinyasr first, Whisper as fallback",
+    "tinyasr": "tinyasr only (CPU)",
+    "whisper": "Whisper only (GPU)",
+    "threads": "tinyasr CPU threads",
+    "beam": "tinyasr beam (1 = fastest, 4 = default)",
+    "flag": "Laya threshold for tinyasr words",
+    "retryEmpty": "Ask Whisper again when tinyasr hears nothing",
+    "tinyBinary": "tinyasr program installed:",
+    "tinyModels": "tinyasr languages:",
+    "none": "none",
+    "whisperLoaded": "Whisper loaded on the GPU:",
+    "vram": "GPU memory free / Whisper needs:",
+    "counts": "Since the speech service started:",
+    "countsLine": "tinyasr {{tinyasr}}, Whisper {{whisper}}, fallbacks {{fallback}}, failed {{failed}}",
+    "noSpeech": "The speech service is not reachable, so its state cannot be shown.",
+    "noTiny": "tinyasr is not installed in the speech service: recordings use Whisper.",
+    "explainAuto": "tinyasr runs on the CPU, so it works while the chat model fills the GPU; Whisper needs about 2 GB of free GPU memory and is used when tinyasr is missing, fails or hears nothing.",
+    "explainFlag": "tinyasr gives no confidence per word, so Laya checks its words without one; a higher threshold sends fewer of them to Krikri for a fix.",
+    "noTinyOnly": "tinyasr is not installed in the speech service: with “tinyasr only” every recording will fail. Pick Auto or Whisper."
   }
 }

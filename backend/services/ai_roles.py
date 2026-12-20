@@ -36,7 +36,8 @@ import os
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from services.ai_providers import (
+from services.ai_providers import (  # noqa: F401  ollama_enabled is used by callers too
+    ollama_enabled,
     ALL_PROVIDERS,
     CLOUD_PROVIDERS,
     DEFAULT_MODELS,
@@ -61,11 +62,20 @@ def _env(name: str, default: str = "") -> str:
     return (os.environ.get(name) or default).strip()
 
 
+def _utility_default() -> Dict[str, str]:
+    """UTILITY_PROVIDER/UTILITY_MODEL (default Ollama llama3.2:3b); with Ollama off an Ollama
+    default becomes the loaded model, any other provider set in the environment is kept."""
+    provider = _env("UTILITY_PROVIDER", "ollama")
+    if provider == "ollama" and not ollama_enabled():
+        return {"provider": "lm_studio", "model": ""}
+    return {"provider": provider, "model": _env("UTILITY_MODEL", "llama3.2:3b" if provider == "ollama" else "")}
+
+
 def role_defaults() -> Dict[str, Dict[str, str]]:
     return {
         "storyteller_en": {"provider": "lm_studio", "model": ""},  # "" = effective LM Studio model
         "storyteller_el": {"provider": "lm_studio", "model": _env("STORYTELLER_EL_MODEL", "llama-krikri-8b-instruct")},
-        "utility": {"provider": _env("UTILITY_PROVIDER", "ollama"), "model": _env("UTILITY_MODEL", "llama3.2:3b")},
+        "utility": _utility_default(),
         "classifier": {"provider": "lm_studio", "model": ""},  # "" = the loaded LM Studio model
         "translator": {"provider": "lm_studio", "model": _env("TRANSLATOR_MODEL", "llama-krikri-8b-instruct")},
         "chronicler_el": {"provider": "lm_studio", "model": _env("CHRONICLER_EL_MODEL", "llama-krikri-8b-instruct")},
@@ -97,6 +107,8 @@ def get_role_config(role: str) -> Dict[str, str]:
     provider = (get_app_setting(f"ai_role:{role}:provider") or d["provider"]).strip()
     if provider not in ALL_PROVIDERS:
         provider = d["provider"]
+    if provider == "ollama" and not ollama_enabled():
+        return dict(d)  # an old admin pick of Ollama on an install without it: the role's default
     model = get_app_setting(f"ai_role:{role}:model")
     model = d["model"] if model is None else model.strip()
     return {"provider": provider, "model": model}
@@ -153,6 +165,8 @@ def _model_for(provider: str, model: str, role: str) -> str:
 def fallback_chain(role: str, cfg: Optional[Dict[str, str]] = None) -> List[Tuple[str, str]]:
     """Ordered (provider, model) attempts for a role, de-duplicated."""
     cfg = cfg or get_role_config(role)
+    if cfg["provider"] == "ollama" and not ollama_enabled():
+        cfg = role_defaults()[role]  # same rule as get_role_config, for a cfg passed in
     provider = cfg["provider"]
     chain: List[Tuple[str, str]] = [(provider, _model_for(provider, cfg["model"], role))]
     local_default = role_defaults()[role]
@@ -166,7 +180,7 @@ def fallback_chain(role: str, cfg: Optional[Dict[str, str]] = None) -> List[Tupl
             if m != loaded:
                 chain.append(("lm_studio", loaded))
             break
-    if not any(p == "ollama" for p, _ in chain) and role not in NO_OLLAMA_ROLES:
+    if ollama_enabled() and not any(p == "ollama" for p, _ in chain) and role not in NO_OLLAMA_ROLES:
         util = role_defaults()["utility"]
         chain.append(("ollama", util["model"] if util["provider"] == "ollama" else DEFAULT_MODELS["ollama"]))
     if not any(p == "lm_studio" for p, _ in chain):
@@ -336,6 +350,8 @@ def test_provider(name: str, model: Optional[str] = None) -> Dict[str, Any]:
     """Admin 'test connection': a tiny real request with the stored key; never raises."""
     if name not in ALL_PROVIDERS:
         return {"ok": False, "detail": f"unknown provider {name!r}"}
+    if name == "ollama" and not ollama_enabled():
+        return {"ok": False, "detail": "Ollama is off on this install (OLLAMA_URL is empty)", "provider": name}
     try:
         p = build_provider(name)
     except Exception as e:  # noqa: BLE001
@@ -361,7 +377,8 @@ def settings_snapshot() -> Dict[str, Any]:
         roles[r] = {**cfg, "default": role_defaults()[r], "chain": [{"provider": p, "model": m} for p, m in chain]}
     return {
         "roles": roles,
-        "providers": list(ALL_PROVIDERS),
+        "providers": [p for p in ALL_PROVIDERS if p != "ollama" or ollama_enabled()],
+        "ollama_enabled": ollama_enabled(),
         "cloud_keys": {p: secret_status(k) for p, k in CLOUD_KEY_NAMES.items()},
         "default_models": DEFAULT_MODELS,
     }

@@ -511,3 +511,7 @@ CLAUDE.md
 # the trailer recorder library (tools/trailer/lib) is code, not a Python build folder
 !tools/trailer/lib/
 .claude/jev.sh
+
+# native trial: backend/data and backend/logs are symlinks into SR_HOME
+/backend/data
+/backend/logs

@@ -17,7 +17,7 @@ from pydantic import BaseModel
 from . import audio, catalog, config, diskcache, gemini, textprep
 from .check import LayaWords
 from .cachekeys import tts_key
-from .engines import PiperEngine, PocketEngine, WhisperEngine, gpu_free_mb
+from .engines import PiperEngine, PocketEngine, TinyAsrEngine, WhisperEngine, gpu_free_mb
 from .jobs import Lane
 from .ttsrun import Runner
 from .limits import Refused, check_lang, check_probe, check_size, check_text
@@ -29,7 +29,7 @@ TTS_DIR = os.path.join(config.CACHE_DIR, "tts")
 CLIP_DIR = os.path.join(config.CACHE_DIR, "clips")
 TMP_DIR = os.path.join(config.CACHE_DIR, "tmp")
 
-piper, pocket, whisper = PiperEngine(), PocketEngine(), WhisperEngine()
+piper, pocket, whisper, tinyasr = PiperEngine(), PocketEngine(), WhisperEngine(), TinyAsrEngine()
 laya = LayaWords()
 cloud_stats = gemini.Stats()
 
@@ -38,14 +38,65 @@ def _tts_paths(key):
     return os.path.join(TTS_DIR, key[:2], key + ".ogg"), os.path.join(TTS_DIR, key[:2], key + ".m4a")
 
 
+# which engine answered, since the start (shown in Admin -> Speech recognition)
+stt_counts = {"tinyasr": 0, "whisper": 0, "fallback": 0, "failed": 0}
+_counts_lock = threading.Lock()
+
+
+def _count(key):
+    with _counts_lock:
+        stt_counts[key] += 1
+
+
+def _whisper(p):
+    return whisper.transcribe(p["ogg"], p["lang"], p.get("prompt"), words=bool(p.get("check")))
+
+
+def _tinyasr(p):
+    return tinyasr.transcribe(p["ogg"], p["lang"], p.get("phrases"), p.get("threads"), p.get("beam"))
+
+
+def transcribe(p):
+    """(text, duration, words, engine, fallback): the engine the backend asked for.
+    auto: tinyasr first (CPU, works while the GPU is full); Whisper when tinyasr is missing, fails,
+    or hears nothing (and the retry is on). A Whisper that can't run (gpu_busy) keeps tinyasr's answer."""
+    engine = p.get("engine") or config.STT_ENGINE
+    if engine == "whisper":
+        return (*_whisper(p), "whisper", None)
+    if engine == "tinyasr":
+        return (*_tinyasr(p), "tinyasr", None)
+    if not tinyasr.available(p["lang"]):
+        return (*_whisper(p), "whisper", None)  # not installed (Docker): plain Whisper, not a fallback
+    try:
+        got = _tinyasr(p)
+    except Exception as e:  # noqa: BLE001
+        log.warning("tinyasr failed (%s), trying whisper", type(e).__name__)
+        return (*_whisper(p), "whisper", "tinyasr_failed")
+    if not got[0] and p.get("retry_empty", True):
+        try:
+            return (*_whisper(p), "whisper", "tinyasr_empty")
+        except Exception as e:  # noqa: BLE001  GPU full or Whisper broken: tinyasr's empty answer stands
+            log.info("whisper retry after an empty tinyasr answer failed (%s)", type(e).__name__)
+    return (*got, "tinyasr", None)
+
+
 def run_stt(p):
-    text, dur, words = whisper.transcribe(p["ogg"], p["lang"], p.get("prompt"), words=bool(p.get("check")))
-    out = dict(text=text, duration=round(dur, 2), clip=p["clip"])
+    try:
+        text, dur, words, engine, fallback = transcribe(p)
+    except Exception:
+        _count("failed")
+        raise
+    _count(engine)
+    if fallback:
+        _count("fallback")
+    out = dict(text=text, duration=round(dur, 2), clip=p["clip"], engine=engine)
+    if fallback:
+        out["fallback"] = fallback
     if p.get("check") and words:
         # Phase 6: Whisper's words and Laya's flags; the backend asks Krikri to fix only those
         t0 = time.perf_counter()
         out["words"] = [w for w, _ in words]
-        out["probs"] = [round(pr, 3) for _, pr in words]
+        out["probs"] = [None if pr is None else round(pr, 3) for _, pr in words]
         out["suspects"] = laya.score(out["words"], [pr for _, pr in words], p["lang"])
         out["check_ms"] = int((time.perf_counter() - t0) * 1000)
     return out
@@ -119,7 +170,8 @@ def _startup():
 def health():
     return dict(ok=True, stt=dict(loaded=whisper.loaded, last_load_seconds=whisper.load_seconds,
                                   queue=stt_lane.depth(), vram_free_mb=gpu_free_mb(),
-                                  vram_needed_mb=config.STT_VRAM_MB, idle_unload_s=config.STT_IDLE_SECONDS),
+                                  vram_needed_mb=config.STT_VRAM_MB, idle_unload_s=config.STT_IDLE_SECONDS,
+                                  tinyasr=tinyasr.status(), engine_default=config.STT_ENGINE, counts=dict(stt_counts)),
                 tts=dict(queue=tts_lane.depth(), cloud_queue=cloud_lane.depth(), pocket_loaded=pocket._model is not None,
                          pocket_error=pocket.error, cache_bytes=diskcache.dir_bytes(TTS_DIR),
                          cache_cap_bytes=config.TTS_CACHE_BYTES),
@@ -212,9 +264,15 @@ def tts_audio_delete(key: str):
 
 @app.post("/stt", dependencies=[Depends(auth)])
 def stt(file: UploadFile = File(...), lang: str = Form(...), max_seconds: int = Form(0),
-        prompt: str = Form(""), check: int = Form(0)):
+        prompt: str = Form(""), check: int = Form(0), engine: str = Form(""), phrases: str = Form(""),
+        threads: int = Form(0), beam: int = Form(0), retry_empty: int = Form(1)):
     check_lang(lang)
     prompt = " ".join(prompt.split())[: config.PROMPT_MAX_CHARS]
+    engine = engine or config.STT_ENGINE
+    if engine not in config.STT_ENGINES:
+        raise Refused("bad_engine", "auto, tinyasr or whisper")
+    # tinyasr's bias: one name per line (at most 200, 8000 characters)
+    names = [n.strip()[:80] for n in phrases.replace("\r", "").split("\n") if n.strip()][:200]
     limit = min(max_seconds, config.CLIP_MAX_SECONDS) if max_seconds > 0 else config.CLIP_MAX_SECONDS
     if stt_lane.q.full():
         raise Refused("queue_full")
@@ -240,7 +298,9 @@ def stt(file: UploadFile = File(...), lang: str = Form(...), max_seconds: int = 
     finally:
         if os.path.exists(raw):
             os.remove(raw)
-    return stt_lane.submit(dict(ogg=ogg, lang=lang, clip=clip, prompt=prompt, check=bool(check)),
+    return stt_lane.submit(dict(ogg=ogg, lang=lang, clip=clip, prompt=prompt, check=bool(check), engine=engine,
+                                phrases=names, threads=max(0, min(threads, 8)), beam=max(0, min(beam, 8)),
+                                retry_empty=bool(retry_empty)),
                           dict(clip=clip, duration=round(dur, 2)))
 
 

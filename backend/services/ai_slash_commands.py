@@ -222,7 +222,7 @@ def _llm_snapshot_for_errors() -> str:
     r = get_health_check_service().check_all_services()
     lines = [
         f"- LM Studio: {'up' if r['lm_studio']['available'] else 'down'} — {r['lm_studio']['message']}",
-        f"- Ollama: {'up' if r['ollama']['available'] else 'down'} — {r['ollama']['message']}",
+        f"- Ollama: {'off' if r['ollama'].get('disabled') else 'up' if r['ollama']['available'] else 'down'} — {r['ollama']['message']}",
     ]
     return "\n".join(lines)
 
@@ -339,9 +339,10 @@ def execute_health_command(user_id: int) -> Dict[str, Any]:
         "**`/ai health`** — dependency snapshot (no LLM generation)\n\n"
         f"- **LM Studio** (`{r['lm_studio']['url']}`): "
         f"**{'OK' if r['lm_studio']['available'] else 'DOWN'}** — {r['lm_studio']['message']}\n"
-        f"- **Ollama** (`{r['ollama']['url']}`): "
-        f"**{'OK' if r['ollama']['available'] else 'DOWN'}** — {r['ollama']['message']}\n"
-        f"- **ChromaDB** (`{r['chromadb']['host']}:{r['chromadb']['port']}`): "
+        + ("- **Ollama:** off (not used on this install)\n" if r['ollama'].get('disabled') else
+           f"- **Ollama** (`{r['ollama']['url']}`): "
+           f"**{'OK' if r['ollama']['available'] else 'DOWN'}** — {r['ollama']['message']}\n")
+        + f"- **ChromaDB** (`{r['chromadb']['host']}:{r['chromadb']['port']}`): "
         f"**{'OK' if r['chromadb']['available'] else 'DOWN'}** — {r['chromadb']['message']}\n\n"
         f"- **Any LLM up:** {'yes' if r['llm_available'] else 'no'}\n"
         f"- **LLM + Chroma (chat-ready):** {'yes' if r['all_services_ok'] else 'no'}\n"
@@ -359,6 +360,7 @@ def execute_model_command(user_id: int) -> Dict[str, Any]:
     """Active routing snapshot + env-configured model ids."""
     from services.llm_service import get_llm_service
     from services.ai_runtime_settings import get_app_setting
+    from services.ai_providers import ollama_enabled
     from services.lm_studio_model import get_effective_lm_studio_model_id
 
     lm_model = os.environ.get("LM_STUDIO_MODEL", "")
@@ -387,7 +389,8 @@ def execute_model_command(user_id: int) -> Dict[str, Any]:
     if admin_model:
         lines.append(f"- **Admin panel override:** `{admin_model}` (empty override = use env + auto-loaded)")
     lines += [
-        f"- **Env OLLAMA_MODEL:** `{ollama_model or '—'}` @ `{ollama_url}`",
+        (f"- **Env OLLAMA_MODEL:** `{ollama_model or '—'}` @ `{ollama_url}`" if ollama_enabled()
+         else "- **Ollama:** off on this install"),
         f"- **First available provider (legacy list):** `{primary}`",
         f"- **Router loaded models:** {', '.join(router.get('loaded_models', [])) or '—'}",
         f"- **Router available (count):** {router.get('available_models', '—')}",

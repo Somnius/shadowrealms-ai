@@ -58,7 +58,8 @@ MAX_EMAIL = 254
 # Invites (backend/invites.json). Claims are atomic across threads and gunicorn workers.
 # ---------------------------------------------------------------------------------------------
 
-INVITES_FILE = os.path.join(os.path.dirname(__file__), '..', 'invites.json')
+# SR_INVITES_FILE: the native install keeps its codes in its own folder (native/setup.sh)
+INVITES_FILE = os.environ.get('SR_INVITES_FILE') or os.path.join(os.path.dirname(__file__), '..', 'invites.json')
 
 
 @contextmanager

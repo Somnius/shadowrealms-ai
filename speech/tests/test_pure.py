@@ -152,3 +152,17 @@ def test_greek_names_for_english_voices():
     assert g("Ιωάννης") == "Yoannees"
     assert textprep.normalise("Κωνσταντίνος: Roll 2 dice.", "en") == "Konstandeenos: Roll 2 dice."
     assert textprep.normalise("Ο Γιώργος.", "el") == "Ο Γιώργος."
+
+
+def test_candidates_without_confidence_pick_long_words():
+    from app.check import MAX_ASKED, candidates
+    words = ["Ο", "Βλαντιμίρ", "πήγε", "σε", "Κωνσταντινούπολη", "χθες."]
+    got = candidates(words, [None] * len(words))
+    assert got == [4, 1, 2, 5]  # longest first, short words left out
+    many = ["λέξη%02d" % i for i in range(30)]
+    assert len(candidates(many, [None] * 30)) == MAX_ASKED
+
+
+def test_candidates_with_confidence_unchanged():
+    from app.check import candidates
+    assert candidates(["one", "twoo", "three"], [0.5, 0.99, 0.2]) == [2, 0]

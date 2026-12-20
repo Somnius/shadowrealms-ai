@@ -27,6 +27,7 @@ so the caller (services/ai_roles.py) can fall back to the next provider in the c
 from __future__ import annotations
 
 import logging
+import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -35,6 +36,14 @@ import requests
 logger = logging.getLogger(__name__)
 
 LOCAL_PROVIDERS = ("lm_studio", "ollama")
+
+
+def ollama_enabled() -> bool:
+    """Ollama is on unless OLLAMA_URL is set to empty or "off". Unset means the old default
+    (localhost:11434, the Docker install). The native install sets it empty: nothing falls back to
+    Ollama, the utility role uses the loaded model, and the admin can't pick it."""
+    v = os.environ.get("OLLAMA_URL")
+    return v is None or v.strip().lower() not in ("", "off", "none", "0", "false")
 CLOUD_PROVIDERS = ("anthropic", "openai")
 ALL_PROVIDERS = LOCAL_PROVIDERS + CLOUD_PROVIDERS
 

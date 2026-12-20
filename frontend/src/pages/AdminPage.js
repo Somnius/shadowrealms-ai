@@ -13,6 +13,7 @@ import VoiceHealthPanel from '../features/voice/VoiceHealthPanel';
 import WriterHealthPanel from '../features/chronicle/WriterHealthPanel';
 import ChronicleArchivesPanel from '../features/chronicle/ChronicleArchivesPanel';
 import CloudVoicesPanel from '../features/voice/CloudVoicesPanel';
+import SttEnginePanel from '../features/voice/SttEnginePanel';
 import formatWhen from './admin/formatWhen';
 import './admin/admin.css';
 
@@ -1354,6 +1355,7 @@ function AdminPage({ token, user, displayTimezone = null, onAdminOpenCampaign = 
       <VoiceHealthPanel />
       <WriterHealthPanel />
       <CloudVoicesPanel />
+      <SttEnginePanel />
       {aiSectionLoading ? (
         <p className="sr-admin__muted">{t('admin:loading', 'Loading…')}</p>
       ) : (

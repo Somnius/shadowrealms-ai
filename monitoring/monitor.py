@@ -311,7 +311,7 @@ def main():
             monitor.log_status(status)
             
             # Save status to file for other services to read
-            status_file = "/app/logs/system_status.json"
+            status_file = os.environ.get("SR_STATUS_FILE", "/app/logs/system_status.json")
             os.makedirs(os.path.dirname(status_file), exist_ok=True)
             
             with open(status_file, 'w') as f:

@@ -280,11 +280,12 @@ class LLMService:
         self.rag_service = create_rag_service(config)
         
         # Keep legacy providers for backward compatibility
-        self.provider_priority = ['lm_studio', 'ollama']
-        self.providers = {
-            'lm_studio': LMStudioProvider(config),
-            'ollama': OllamaProvider(config)
-        }
+        from services.ai_providers import ollama_enabled
+
+        self.provider_priority = ['lm_studio', 'ollama'] if ollama_enabled() else ['lm_studio']
+        self.providers = {'lm_studio': LMStudioProvider(config)}
+        if ollama_enabled():
+            self.providers['ollama'] = OllamaProvider(config)
         
         logger.info("LLM Service initialized with SmartModelRouter and RAG")
     

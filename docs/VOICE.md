@@ -211,9 +211,38 @@ TTS audio is cached by a hash of the engine version, voice, bitrate and cleaned 
 - Whisper loads on the first clip and unloads after 10 idle minutes (`VOICE_STT_IDLE_SECONDS`).
 - Before loading it checks free VRAM with `nvidia-smi`. Below `VOICE_STT_VRAM_MB` (default 2150: the measured 1.6 GB plus headroom) the job fails with `gpu_busy`; the app then suggests the phone's own dictation. It never unloads anyone else's model.
 
+### tinyasr and the engine choice
+
+[tinyasr](https://github.com/dkaraush/tinyasr) is a small speech recogniser in Rust that runs on the CPU (INT4 models, about 35-40 MB each, Greek and English). It works while the chat model fills the GPU, which is exactly when Whisper says `gpu_busy`.
+
+Admin → AI system → **Speech recognition** picks the engine for the next recording, with no restart:
+
+| Engine | What happens |
+|---|---|
+| **Auto** (default) | tinyasr first. Whisper when tinyasr isn't installed, fails, or hears nothing (that last one can be turned off). If Whisper can't run either (`gpu_busy`), tinyasr's answer stands. |
+| tinyasr only | CPU only, never touches the GPU. |
+| Whisper only | how it worked before. |
+
+The same panel sets tinyasr's CPU threads (1-8, default 4) and beam (1-8, default 4), and shows whether the program and its models are installed, how much GPU memory is free, and how many recordings each engine took since the speech service started.
+
+Measured on six real clips from the test chronicle (Whisper's saved text as the reference, so this shows tinyasr matches Whisper, not that it beats it):
+
+| | Whisper (GPU) | tinyasr (CPU, 4 threads) |
+|---|---|---|
+| Greek clips (5) | reference | same words on all 5, punctuation aside |
+| Time per clip, 4-13 s of audio | 0.33-0.45 s warm, 2.8 s cold | 0.22-0.42 s, model load included every time |
+| While the 13.9 GB English model is loaded | refused (`gpu_busy`) | works |
+| One clip tagged English but spoken in Greek | "1, 2, 3, 4, DOKIMY" | the English model hears nothing, so Auto asks Whisper |
+
+**The transcript check with tinyasr.** tinyasr gives no confidence per word, so Laya can't pick the "unsure" words the way it does for Whisper. Instead it reads up to 12 of the longest words (names and rare words are long) with "Engine confidence: unknown". Those scores run higher on words that were right, so a tinyasr word only goes to Krikri when Laya is at least 0.9 sure it's wrong (Whisper's words: 0.7). On 38 tinyasr words that matched Whisper, 0.7 would have flagged 4 and 0.9 flagged none. The threshold is in the same admin panel (0.70-0.95).
+
+**Install.** `native/build.sh --voice` builds `speech/tinyasr` (needs `cargo`) into `runtime/bin/sr-tinyasr` and downloads the three model files from [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) at a pinned revision, checked by SHA-256, into `VOICE_MODELS_DIR/tinyasr/`. The Docker speech image doesn't include it yet, so there Auto uses Whisper (the admin panel says so).
+
+**Licence.** tinyasr and its models are GPL-3.0. ShadowRealms is MIT, so tinyasr is kept as a separate program that the speech service runs per recording (the way it runs ffmpeg); its source and licence are in `speech/tinyasr/`.
+
 ### Settings (`.env`)
 
-`SPEECH_SECRET`, `SPEECH_PORT` (5055), `GEMINI_API_KEY` and `GEMINI_API_KEY_PAID` (cloud voices, empty = off), `VOICE_GEMINI_TIMEOUT_S` (20), `VOICE_STT_VRAM_MB` (2150), `VOICE_STT_IDLE_SECONDS` (600), `VOICE_TTS_CACHE_GB` (5). Backend: `VOICE_CLIPS_MAX_GB` (20). Others with defaults in `speech/app/config.py`: text limit 5,000 characters, clip limits, bitrates (clips 16k, TTS 24k), queue sizes.
+`SPEECH_SECRET`, `SPEECH_PORT` (5055), `GEMINI_API_KEY` and `GEMINI_API_KEY_PAID` (cloud voices, empty = off), `VOICE_GEMINI_TIMEOUT_S` (20), `VOICE_STT_VRAM_MB` (2150), `VOICE_STT_IDLE_SECONDS` (600), `VOICE_TTS_CACHE_GB` (5), `VOICE_TINYASR_BIN` (`sr-tinyasr`), `VOICE_TINYASR_DIR` (`VOICE_MODELS_DIR/tinyasr`), `VOICE_STT_ENGINE` (`auto`, used when the backend sends none). Backend: `VOICE_CLIPS_MAX_GB` (20). Others with defaults in `speech/app/config.py`: text limit 5,000 characters, clip limits, bitrates (clips 16k, TTS 24k), queue sizes.
 
 ### Tests
 

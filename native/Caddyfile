@@ -1,0 +1,74 @@
+# Replaces nginx/nginx.conf for the native setup. Paths and ports come from the environment
+# (set by the supervisor): SR_HTTP_PORT, SR_WEB_ROOT, SR_BACKEND, SR_TRUSTED_PROXY.
+{
+	admin off
+	auto_https off
+	servers {
+		trusted_proxies static {$SR_TRUSTED_PROXY:127.0.0.1/32}
+		client_ip_headers X-Forwarded-For
+	}
+}
+
+:{$SR_HTTP_PORT:8080} {
+	encode gzip
+	header {
+		X-Frame-Options "SAMEORIGIN"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "same-origin"
+		-Server
+		-X-Powered-By
+	}
+
+	# Server-Sent Events: no buffering, long reads
+	@events path_regexp ^/api/campaigns/[0-9]+/events$
+	handle @events {
+		reverse_proxy {$SR_BACKEND:127.0.0.1:5000} {
+			flush_interval -1
+			transport http {
+				read_timeout 120s
+			}
+		}
+	}
+
+	handle /api/voice/clips {
+		request_body {
+			max_size 8MB
+		}
+		reverse_proxy {$SR_BACKEND:127.0.0.1:5000} {
+			transport http {
+				read_timeout 90s
+				write_timeout 90s
+			}
+		}
+	}
+
+	handle /api/* {
+		reverse_proxy {$SR_BACKEND:127.0.0.1:5000} {
+			transport http {
+				read_timeout 90s
+				write_timeout 90s
+			}
+		}
+	}
+
+	@icons path_regexp ^/(manifest\.json|favicon[^/]*\.(ico|png)|sigil\.svg|icon-[0-9]+\.png|apple-touch-icon[^/]*\.png)$
+	handle @icons {
+		header Cache-Control "public, max-age=86400"
+		root * {$SR_WEB_ROOT}
+		file_server
+	}
+
+	handle /static/* {
+		header Cache-Control "public, max-age=31536000, immutable"
+		root * {$SR_WEB_ROOT}
+		file_server
+	}
+
+	handle {
+		root * {$SR_WEB_ROOT}
+		try_files {path} /index.html
+		header Cache-Control "no-cache"
+		header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'"
+		file_server
+	}
+}
