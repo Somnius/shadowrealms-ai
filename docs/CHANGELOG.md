@@ -7,7 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-20
+
 ### Added
+- Native install without Docker (docs/NATIVE.md): `native/build.sh` builds everything into one folder with its own Python (uv), portable PostgreSQL 16, Redis, Caddy and ffmpeg; `native/setup.sh` makes a fresh install or moves a Docker one over; `native/sr-native.sh` starts and stops it. About 3.7 GB instead of 23 GB of images, and the whole site starts in about 2 s.
+- tinyasr speech recognition on the CPU beside Whisper. Admin -> AI system -> Speech recognition picks Auto (tinyasr first, Whisper as fallback), tinyasr only or Whisper only, plus threads, beam and Laya's threshold for tinyasr's words. Voice messages now get transcribed while the chat model fills the GPU. See docs/VOICE.md.
+
+### Changed
+- Helper calls that name no AI role (dice, combat, the rest) use the model of the table's language, the one already loaded, instead of llama3.2:3b.
+- `OLLAMA_URL` set to empty or `off` turns Ollama off: no fallback to it, the utility role uses the loaded model, admin and `/ai health` show it as off. The native install runs this way; Docker is unchanged.
+- The backend and monitor read their status file and the invites file from `SR_STATUS_FILE` / `SR_INVITES_FILE` when set.
 - `./site.sh autostart on|off`: whether the containers come back whenever Docker starts (restart policy from `SR_RESTART` in `.env`), `./site.sh gui` (a small zenity window with start, stop, status and the switch) and `./site.sh install-launcher`. See RUNNING.md.
 - docs/LOCAL_GATE.md: LM Studio vs the local gate, with the measurements as charts.
 
