@@ -11,7 +11,8 @@
     "ai": "AI system",
     "label": "Admin sections",
     "archives": "Archives",
-    "characters": "Characters"
+    "characters": "Characters",
+    "backups": "Backups"
   },
   "common": {
     "cancel": "Cancel",
@@ -561,5 +562,25 @@
       "revive": "Could not revive the character.",
       "load": "Could not load characters."
     }
+  },
+  "backups": {
+    "started": "Backup started.",
+    "failed": "Could not start the backup",
+    "confirmDelete": "Delete this backup? It can’t be undone.",
+    "deleteFailed": "Could not delete the backup",
+    "downloadFailed": "Could not download the backup",
+    "lead": "A backup holds the database, the memory store (ChromaDB), voice clips, chronicle archives and invite codes, without passwords or keys. To restore one, run scripts/sr-backup.sh restore on the server: restoring is never done from here.",
+    "loadFailed": "Could not read the backups.",
+    "nightlyOn": "A nightly backup runs once a day; the newest 7 are kept.",
+    "nightlyOff": "No nightly backup on this install.",
+    "running": "Backing up…",
+    "now": "Back up now",
+    "scriptOnly": "On this install, make backups on the server with scripts/sr-backup.sh create.",
+    "lastError": "The last backup failed:",
+    "none": "No backups yet.",
+    "nightly": "nightly",
+    "download": "Download",
+    "hasSecrets": "(contains secrets: server only)",
+    "delete": "Delete"
   }
 }

@@ -7,6 +7,7 @@ import { editionLabel } from '../rules/rulesEdition';
 import { t } from '../i18n';
 import AiProvidersPanel from './admin/AiProvidersPanel';
 import SecurityPanel from './admin/SecurityPanel';
+import BackupsPanel from './admin/BackupsPanel';
 import CharactersPanel from './admin/CharactersPanel';
 import LayaPanel from './admin/LayaPanel';
 import VoiceHealthPanel from '../features/voice/VoiceHealthPanel';
@@ -18,7 +19,7 @@ import formatWhen from './admin/formatWhen';
 import './admin/admin.css';
 
 /** Admin sections, in tab order; each is a sub-route (/admin/<id>, overview at /admin). */
-export const ADMIN_SECTIONS = ['home', 'invites', 'chronicles', 'archives', 'users', 'characters', 'downtime', 'moderation', 'security', 'ai', 'laya'];
+export const ADMIN_SECTIONS = ['home', 'invites', 'chronicles', 'archives', 'users', 'characters', 'downtime', 'moderation', 'security', 'ai', 'backups', 'laya'];
 
 export const sectionLabels = () => ({
   home: t('admin:nav.home', 'Overview'),
@@ -31,6 +32,7 @@ export const sectionLabels = () => ({
   moderation: t('admin:nav.moderation', 'Moderation log'),
   security: t('admin:nav.security', 'Logins & lockouts'),
   ai: t('admin:nav.ai', 'AI system'),
+  backups: t('admin:nav.backups', 'Backups'),
   laya: t('laya:nav', 'Laya'),
 });
 
@@ -45,6 +47,7 @@ const SECTION_ICONS = {
   moderation: 'scroll',
   security: 'lock-chain',
   ai: 'ai-sigil',
+  backups: 'coffin',
   laya: 'eye',
 };
 
@@ -1430,6 +1433,7 @@ function AdminPage({ token, user, displayTimezone = null, onAdminOpenCampaign = 
     moderation: renderModeration,
     security: () => <SecurityPanel token={token} displayTimezone={displayTimezone} showSuccess={showSuccess} showError={showError} />,
     ai: renderAi,
+    backups: () => <BackupsPanel />,
     laya: renderLaya,
   };
   const labels = sectionLabels();
