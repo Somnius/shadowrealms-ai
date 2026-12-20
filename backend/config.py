@@ -8,10 +8,12 @@ import os
 import logging
 from datetime import timedelta
 
-# Load environment variables from .env file (for local development)
+# Load environment variables from .env file (for local development). The tests set SR_NO_DOTENV
+# so a real .env in the tree can't change what they see.
 try:
     from dotenv import load_dotenv
-    load_dotenv()
+    if not os.environ.get("SR_NO_DOTENV"):
+        load_dotenv()
 except ImportError:
     # If python-dotenv is not available, continue without it
     pass

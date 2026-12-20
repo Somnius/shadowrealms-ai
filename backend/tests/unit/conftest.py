@@ -3,6 +3,9 @@
 import os
 import sys
 
+# Never read the repo's real .env in tests (config.py checks this before load_dotenv).
+os.environ["SR_NO_DOTENV"] = "1"
+
 BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
