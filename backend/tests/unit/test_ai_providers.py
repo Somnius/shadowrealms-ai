@@ -240,3 +240,48 @@ def test_storyteller_timeouts_env(monkeypatch):
     monkeypatch.setenv("STORYTELLER_ATTEMPT_TIMEOUT", "30")
     monkeypatch.setenv("STORYTELLER_TIME_BUDGET", "bogus")
     assert ai_roles.storyteller_timeouts() == (30.0, 55.0)
+
+
+# --- local gate (oc-gate + llama-swap) ---------------------------------------------------------
+
+
+def test_lm_studio_sends_gate_session_header_only_when_set(http):
+    ok = {"choices": [{"message": {"content": "hi"}}]}
+    fake = http(FakeResp(200, ok), FakeResp(200, ok))
+    ap.LMStudioProvider("http://gate:6262", gate_session="shadowrealms").generate(MSGS, {"model": "strata-qwen4"})
+    ap.LMStudioProvider("http://lm:1234").generate(MSGS, {"model": "x"})
+    h = fake.calls[0]["headers"]
+    assert h["x-opencode-session"] == "shadowrealms" and h["x-oc-priority"] == "1" and h["x-oc-oneshot"] == "1"
+    assert not {"x-opencode-session", "x-oc-priority", "x-oc-oneshot"} & set(fake.calls[1]["headers"])
+
+
+def test_build_provider_reads_local_gate_session(monkeypatch):
+    monkeypatch.setenv("LOCAL_GATE_SESSION", "shadowrealms")
+    assert ai_roles.build_provider("lm_studio").gate_session == "shadowrealms"
+    monkeypatch.delenv("LOCAL_GATE_SESSION")
+    assert ai_roles.build_provider("lm_studio").gate_session == ""
+
+
+@pytest.mark.parametrize("msg", [
+    'LM Studio HTTP 400: {"error": {"message": "Failed to load model"}}',
+    'LM Studio HTTP 500: {"src":"llama-swap","error":{"message":"unspecific error: upstream command exited prematurely"}}',
+    'LM Studio HTTP 500: {"src":"llama-swap","error":{"message":"unspecific error: health check timed out after 300s"}}',
+])
+def test_load_failures_from_lm_studio_and_llama_swap(msg):
+    assert ai_roles._is_load_failure(ap.ProviderError(msg))
+
+
+def test_other_errors_are_not_load_failures():
+    assert not ai_roles._is_load_failure(ap.ProviderError("LM Studio HTTP 404: no router for requested model"))
+    assert not ai_roles._is_load_failure(ap.ProviderError("ReadTimeout: read timed out"))
+
+
+def test_embedding_url_overrides_lm_studio_url(monkeypatch):
+    from services.embedding_service import EmbeddingService
+    monkeypatch.setenv("LM_STUDIO_URL", "http://gate:6262")
+    monkeypatch.setenv("EMBEDDING_URL", "http://swap:6263/")
+    assert EmbeddingService({"LM_STUDIO_URL": "http://gate:6262"}).lm_studio_url == "http://swap:6263"
+    from services.vector_store import LMStudioEmbeddingFunction
+    assert LMStudioEmbeddingFunction(url="http://books:1234").service.lm_studio_url == "http://books:1234"
+    monkeypatch.delenv("EMBEDDING_URL")
+    assert EmbeddingService({}).lm_studio_url == "http://gate:6262"

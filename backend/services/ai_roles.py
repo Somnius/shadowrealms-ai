@@ -124,6 +124,7 @@ def build_provider(name: str) -> Provider:
             _env("LM_STUDIO_API_KEY"),
             _env("LM_STUDIO_REASONING_EFFORT"),
             int(_env("LM_STUDIO_TIMEOUT", "120") or 120),
+            _env("LOCAL_GATE_SESSION"),
         )
     if name == "ollama":
         # Small local model; give it more than the old 30 s when it has to load first.
@@ -179,7 +180,8 @@ def fallback_chain(role: str, cfg: Optional[Dict[str, str]] = None) -> List[Tupl
 
 
 # LM Studio refuses to JIT-load a model that doesn't fit in VRAM ("Failed to load model"), which
-# takes ~7 s each time. After such a failure that (provider, model) is skipped for a while so
+# takes ~7 s each time; llama-swap reports a model that won't start as "upstream command exited
+# prematurely" or "health check timed out". After such a failure that (provider, model) is skipped for a while so
 # the next messages go straight to the fallback (the loaded model).
 LOAD_FAILURE_COOLDOWN_SEC = 300
 
@@ -242,10 +244,13 @@ def storyteller_timeouts() -> Tuple[float, float]:
             return default
     return num("STORYTELLER_ATTEMPT_TIMEOUT", 45.0), num("STORYTELLER_TIME_BUDGET", 55.0)
 _load_failed_until: Dict[Tuple[str, str], float] = {}
+# LM Studio, then llama-swap (behind the local gate)
+LOAD_FAILURE_MARKERS = ("failed to load model", "upstream command exited prematurely", "health check timed out")
 
 
 def _is_load_failure(err: Exception) -> bool:
-    return "failed to load model" in str(err).lower()
+    text = str(err).lower()
+    return any(m in text for m in LOAD_FAILURE_MARKERS)
 
 
 def generate_for_role(

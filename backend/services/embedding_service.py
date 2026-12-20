@@ -33,7 +33,11 @@ class EmbeddingService:
 
     def __init__(self, config: Dict[str, Any]):
         self.config = config
-        self.lm_studio_url = (config.get('LM_STUDIO_URL') or os.environ.get('LM_STUDIO_URL')
+        # EMBEDDING_URL: a separate server for embeddings (e.g. llama-swap directly, past the local gate's
+        # queue, when the embedding model stays loaded on the CPU); default LM_STUDIO_URL. A caller's explicit
+        # config['EMBEDDING_URL'] (LMStudioEmbeddingFunction(url=...), the book importer) wins over both.
+        self.lm_studio_url = (config.get('EMBEDDING_URL') or os.environ.get('EMBEDDING_URL')
+                              or config.get('LM_STUDIO_URL') or os.environ.get('LM_STUDIO_URL')
                               or 'http://localhost:1234').rstrip('/')
         self.api_key = (config.get('LM_STUDIO_API_KEY') or os.environ.get('LM_STUDIO_API_KEY') or '').strip()
         self.embedding_model = configured_embedding_model()

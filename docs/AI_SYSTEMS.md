@@ -181,9 +181,47 @@ A V5 chronicle can set `creation_settings.st_mode` to `'ai'` (chronicle settings
 | `OPENAI_REASONING_EFFORT` | `none` | Sent to OpenAI chat completions for reasoning models only (o-series, gpt-5+); a 400 about it is retried once without it |
 | `STORYTELLER_ATTEMPT_TIMEOUT` | `45` | Seconds per model attempt for Storyteller replies |
 | `STORYTELLER_TIME_BUDGET` | `55` | Seconds for the Storyteller's whole fallback chain (nginx gives `/api` 60 s) |
+| `LOCAL_GATE_SESSION` | empty | Session name sent to a local gate (`x-opencode-session`), with `x-oc-priority: 1` and `x-oc-oneshot: 1`; see [Local gate](#local-gate-llama-swap-behind-opencode-local-gate-033) |
+| `EMBEDDING_URL` | empty (= `LM_STUDIO_URL`) | Server for `/v1/embeddings` when it isn't the chat server |
 | `STORYTELLER_CONTEXT_TOKENS` | `8192` | Context window the Storyteller prompt is budgeted for (lowered to LM Studio's loaded context when smaller) |
 | `JEV_MODEL` | `jev-latest` | Typesafe model (admin field overrides) |
 | `LAYA_MODEL_DIR`, `LAYA_RUNTIME` | see above | Laya model and runtime location |
+
+### Local gate: llama-swap behind opencode-local-gate (0.33)
+
+The backend can use [opencode-local-gate](https://github.com/Somnius/opencode-local-gate) instead of LM Studio: oc-gate (port 6262) queues requests per session in front of llama-swap (port 6263), which starts a model on its first request and stops it after a few idle minutes. The same machine can then serve the site and opencode coding sessions without the two fighting over the GPU. With LM Studio and the gate side by side, a model the gate had loaded (13.9 GB) made LM Studio fail every load ("unable to allocate CUDA0 buffer"), so players got the Ollama fallback and RAG got no embeddings.
+
+Setup (`.env`):
+
+```
+LM_STUDIO_URL=http://localhost:6262
+LM_STUDIO_MODEL=strata-qwen4
+CHRONICLER_EN_MODEL=strata-qwen4
+LM_STUDIO_REASONING_EFFORT=none
+LOCAL_GATE_SESSION=shadowrealms
+EMBEDDING_URL=http://localhost:6263
+STORYTELLER_ATTEMPT_TIMEOUT=75
+STORYTELLER_TIME_BUDGET=85
+```
+
+- Chat goes through the gate as session `shadowrealms`, with `x-oc-priority: 1` (a player's message goes ahead of a coding session, between its model turns, never in the middle of one) and `x-oc-oneshot: 1` (the gate goes back to the coding session as soon as the reply ends). Measured: a player message that arrived during a coding turn waited for that turn only, and the coding session got the gate back 1 s after the reply.
+- Embeddings go straight to llama-swap: bge-m3 runs on the CPU in a persistent llama-swap group, so it stays loaded next to any chat model and never waits in the gate's queue.
+- The llama-swap entries read the same GGUF files LM Studio downloaded (`~/.lmstudio/models`), so nothing is stored twice. Aliases keep the old ids: `llama-krikri-8b-instruct` → `sr-krikri`, `text-embedding-bge-m3` → `sr-bge-m3` (its vectors match LM Studio's, cosine ≥ 0.9998, so the collections are not re-embedded).
+- English (Storyteller, chronicler, classifier fallback): Strata Qwen4-35B-A3B with thinking off. Greek stays on Krikri: Qwen4 put foreign letters in 31 of 50 Greek replies.
+- A model that won't start is skipped for 5 minutes, as with LM Studio's "Failed to load model": llama-swap's "upstream command exited prematurely" and "health check timed out" count too.
+- The longer Storyteller timeouts leave room for a cold Qwen4 load (~20-30 s); nginx gives `/api` 90 s.
+
+Measured on the RTX 4080 SUPER 16 GB (the 20 real Storyteller prompts, balanced mode, max 512 tokens; warm medians):
+
+| | LM Studio (before) | Local gate (after) |
+|---|---|---|
+| English Storyteller | Muse 30B ("auto"): 10/10 empty replies after ~28 s, so the Ollama fallback answered | Qwen4: ~155 tok/s, 2.7 s per reply, roll tags 9/9 resolved, cold load ~30 s |
+| English chronicle chapter | Muse: invalid JSON 4/4 after ~83 s | Qwen4: 4-5 s, valid JSON 4/4 |
+| Greek Storyteller | Krikri: 109 tok/s, 1.7 s | Krikri: 107 tok/s, 1.9 s (same quality) |
+| Embeddings | bge-m3 GPU: 7 ms (failed while the gate held the GPU) | bge-m3 CPU: 26-48 ms, always loaded, no VRAM |
+| Switching EN to EL to EN | | 7 s to Krikri, ~21 s back to Qwen4 |
+
+Costs: Qwen4 under Strata uses ~52 GB of RAM while loaded (9 GB left with the site running), and a table mixing English and Greek pays a model swap each time the language changes. With LM_STUDIO_URL back on port 1234 and LOCAL_GATE_SESSION empty, everything works as before with LM Studio.
 
 ---
 
