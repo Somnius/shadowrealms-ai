@@ -92,6 +92,11 @@ if [ -n "$FROM" ]; then
       mkdir -p "$DATA/voice-cache/$d" && cp -an "$FROM/data/voice/cache/$d/." "$DATA/voice-cache/$d/"
     fi
   done
+  # the proxy in front, as Docker's nginx trusted it (set_real_ip_from), unless settings.env names one
+  if ! grep -q '^SR_TRUSTED_PROXY=' "$SR_HOME/settings.env"; then
+    tp=$(sed -n 's/^[[:space:]]*set_real_ip_from[[:space:]]\+\([^;]*\);.*/\1/p' "$FROM/nginx/nginx.conf" 2>/dev/null | grep -v '^127\.' | head -1 || true)
+    if [ -n "$tp" ]; then printf 'SR_TRUSTED_PROXY=%s\n' "$tp" >> "$SR_HOME/settings.env"; echo "trusted proxy: $tp (from nginx.conf)"; fi
+  fi
   cp "$FROM/backend/invites.json" "$SR_HOME/invites.json"
 fi
 [ -f "$SR_HOME/invites.json" ] || cp "$REPO/backend/invites.template.json" "$SR_HOME/invites.json"

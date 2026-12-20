@@ -115,6 +115,14 @@ native/sr-native.sh status | stop | restart | logs [name]
 
 Tested on 2026-12-20: `--from-docker` from the live install (11 s, 50 tables, then login, campaigns, voice, an English and a Greek Storyteller reply), and a new empty install on other ports at the same time (50 tables, registration with an invite code, login).
 
+## Running the live site (since 0.34.0)
+
+The live site runs from the native install since 2026-12-20. `./site.sh` drives it (`SR_MODE=native` in `.env`, see [RUNNING.md](../RUNNING.md#docker-or-native)).
+
+- Home: `~/.local/share/shadowrealms`, web on port 80 (Caddy with `cap_net_bind_service`), the other services on 55000 (backend), 55432 (PostgreSQL), 56379 (Redis), 58000 (ChromaDB), 55055 (speech), all on 127.0.0.1.
+- `SR_TRUSTED_PROXY` in `settings.env` names the proxy in front. Caddy reads `X-Forwarded-For` right to left past it and sends the backend one entry, the player's address, the way nginx's realip did. A player sending their own header can't fake it.
+- Switching back to Docker: `./site.sh stop`, `./site.sh mode docker`, `./site.sh start`. Docker's data is where it was at the switch; anything written on native since then needs a `pg_dump` from native (port 55432) restored into the Docker database first.
+
 ## No Ollama
 
 The native install doesn't need Ollama. `render_env.py` writes `OLLAMA_URL=` (empty), and then:

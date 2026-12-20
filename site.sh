@@ -13,6 +13,9 @@
 #                       off: only when started here (restart: no). Saved as SR_RESTART in .env.
 #   ./site.sh gui       the same in a small zenity window
 #   ./site.sh install-launcher   add "ShadowRealms" to the app launcher (opens the gui)
+#   ./site.sh mode [docker|native]   which install the commands above drive (SR_MODE in .env).
+#                       native: native/sr-native.sh with SR_HOME (default ~/.local/share/shadowrealms),
+#                       no Docker at all; it starts only from here (docs/NATIVE.md)
 #
 # The voice container (profile "voice") is included when SPEECH_SECRET is set in .env.
 # See RUNNING.md.
@@ -28,6 +31,9 @@ if [ -f .env ] && grep -q '^SPEECH_SECRET=.\+' .env; then
 fi
 
 compose() { docker compose "${PROFILES[@]}" "$@"; }
+
+native_mode() { [ -f .env ] && [ "$(sed -n 's/^SR_MODE=//p' .env | tail -1)" = native ]; }
+NATIVE() { SR_HOME="${SR_NATIVE_HOME:-$HOME/.local/share/shadowrealms}" "$ROOT/native/sr-native.sh" "$@"; }
 
 need_docker() {
   if docker info >/dev/null 2>&1; then
@@ -64,6 +70,7 @@ host_ai() {
   else
     echo "LM Studio: not answering on :1234 (run: lms server start, then load the models, see RUNNING.md)"
   fi
+  native_mode && return 0  # the native install doesn't use Ollama
   if curl -s --max-time 3 http://localhost:11434/api/tags >/dev/null; then
     echo "Ollama: running"
   else
@@ -105,6 +112,9 @@ start_lm_studio() {
 }
 
 start() {
+  if native_mode; then
+    host_ai; NATIVE start; site_answer; return
+  fi
   if uses_gate; then
     host_ai
   elif [ "${1:-}" != "--no-ai" ]; then
@@ -118,11 +128,15 @@ start() {
 }
 
 stop() {
+  if native_mode; then NATIVE stop; return; fi
   need_docker
   compose stop
 }
 
 status() {
+  if native_mode; then
+    NATIVE status; echo; site_answer; host_ai; echo "Install: native (starts only from here)"; return
+  fi
   # Ask systemd, not docker: any docker call wakes the daemon through its socket,
   # and the containers (unless autostart is off) would come up with it.
   if ! systemctl is-active --quiet docker.service; then
@@ -142,6 +156,7 @@ autostart_state() {
 }
 
 autostart() {
+  if native_mode; then echo "The native install starts only from here (./site.sh start)."; return; fi
   local policy
   case "${1:-}" in
     on) policy=unless-stopped ;;
@@ -177,14 +192,17 @@ gui() {
   local up choice
   while true; do
     up=no
-    if systemctl is-active --quiet docker.service && [ -n "$(compose ps -q --status running backend 2>/dev/null)" ]; then
+    if native_mode; then
+      local st; st=$(NATIVE status 2>/dev/null || true)
+      grep -q "backend: running" <<<"$st" && up=yes
+    elif systemctl is-active --quiet docker.service && [ -n "$(compose ps -q --status running backend 2>/dev/null)" ]; then
       up=yes
     fi
     choice=$(zenity --list --title "ShadowRealms" --width 460 --height 380 \
-      --text "Site running: $up      Autostart with Docker: $(autostart_state)" \
+      --text "Site running: $up      $(native_mode && echo "Install: native" || echo "Autostart with Docker: $(autostart_state)")" \
       --column "Action" --column "" \
       "Start" "start the site and wait for it" \
-      "Stop" "stop every container (data is kept)" \
+      "Stop" "stop the site (data is kept)" \
       "Restart" "stop, then start" \
       "Status" "containers, site, AI servers" \
       "Open site" "http://localhost in the browser" \
@@ -218,7 +236,20 @@ case "${1:-}" in
   stop) stop ;;
   restart) stop; start "${2:-}" ;;
   status) status ;;
-  logs) need_docker; shift; compose logs -f --tail 100 "$@" ;;
+  logs) if native_mode; then NATIVE logs "${2:-backend}"; else need_docker; shift; compose logs -f --tail 100 "$@"; fi ;;
+  mode)
+    case "${2:-}" in
+      native|docker)
+        [ -f .env ] || { echo "no .env here (see README quick start)" >&2; exit 1; }
+        if grep -q '^SR_MODE=' .env; then sed -i "s/^SR_MODE=.*/SR_MODE=$2/" .env
+        else printf '\n# docker or native: which install ./site.sh drives\nSR_MODE=%s\n' "$2" >> .env; fi
+        echo "site.sh now drives the $2 install. Stop the other one first if it is running."
+        if [ "$2" = native ] && [ "$(sed -n 's/^SR_RESTART=//p' .env | tail -1)" != no ]; then
+          echo "Note: Docker autostart is on, so the containers would take port 80 back whenever Docker starts. Run './site.sh mode docker; ./site.sh autostart off; ./site.sh mode native' first."
+        fi ;;
+      "") native_mode && echo native || echo docker ;;
+      *) echo "usage: ./site.sh mode [docker|native]" >&2; exit 2 ;;
+    esac ;;
   autostart) autostart "${2:-}" ;;
   gui) gui ;;
   install-launcher) install_launcher ;;
