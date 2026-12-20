@@ -6,6 +6,8 @@
 	servers {
 		trusted_proxies static {$SR_TRUSTED_PROXY:127.0.0.1/32}
 		client_ip_headers X-Forwarded-For
+		# right to left, skipping trusted hops: a player can't fake an address by sending their own header
+		trusted_proxies_strict
 	}
 }
 
@@ -23,6 +25,8 @@
 	@events path_regexp ^/api/campaigns/[0-9]+/events$
 	handle @events {
 		reverse_proxy {$SR_BACKEND:127.0.0.1:5000} {
+			# like nginx's realip: one X-Forwarded-For entry, the player (resolved through trusted_proxies)
+			header_up X-Forwarded-For {client_ip}
 			flush_interval -1
 			transport http {
 				read_timeout 120s
@@ -35,6 +39,8 @@
 			max_size 8MB
 		}
 		reverse_proxy {$SR_BACKEND:127.0.0.1:5000} {
+			# like nginx's realip: one X-Forwarded-For entry, the player (resolved through trusted_proxies)
+			header_up X-Forwarded-For {client_ip}
 			transport http {
 				read_timeout 90s
 				write_timeout 90s
@@ -44,6 +50,8 @@
 
 	handle /api/* {
 		reverse_proxy {$SR_BACKEND:127.0.0.1:5000} {
+			# like nginx's realip: one X-Forwarded-For entry, the player (resolved through trusted_proxies)
+			header_up X-Forwarded-For {client_ip}
 			transport http {
 				read_timeout 90s
 				write_timeout 90s
