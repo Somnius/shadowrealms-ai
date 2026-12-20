@@ -185,6 +185,11 @@ def create_campaign():
         except Exception as ins_e:
             logger.warning("campaign_players insert for creator: %s", ins_e)
 
+        if os.getenv("DATABASE_TYPE", "sqlite").lower() == "postgresql":
+            from services.auto_join import join_new_campaign
+
+            join_new_campaign(cursor, campaign_id, user_id)  # SR_AUTO_JOIN_USERS (site admins)
+
         conn.commit()
         
         # Auto-create OOC room for the campaign
@@ -529,7 +534,8 @@ def join_campaign(campaign_id):
         if max_p is not None and int(max_p) > 0:
             cursor.execute(
                 """
-                SELECT COUNT(*) AS n FROM campaign_players WHERE campaign_id = %s
+                SELECT COUNT(*) AS n FROM campaign_players
+                WHERE campaign_id = %s AND COALESCE(role, 'player') <> 'admin'
                 """,
                 (campaign_id,),
             )
