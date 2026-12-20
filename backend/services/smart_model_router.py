@@ -273,7 +273,12 @@ class SmartModelRouter:
         AI role (services/ai_roles.ROLES) for this call:
         - context['ai_role'] == 'storyteller' -> storyteller_el / storyteller_en by context['reply_language']
         - an explicit role name is used as is
-        - no role: dice/combat -> utility (as the old router did), anything else -> storyteller_en
+        - no role: dice/combat -> the table language's model (storyteller_el for Greek, else
+          storyteller_en): the model that is already loaded answers, with no GPU swap and no extra
+          small model (measured: llama3.2:3b got 0 of 3 dice pools right, Qwen4 and Krikri 3 of 3;
+          data/local-keep/bench-2026-12-20/utility-models.txt). Anything else: the same rule
+          (the keyword detection is English-only, so a Greek dice question lands here too).
+        The utility role is still used when a caller names it.
         """
         from services.ai_roles import ROLES
 
@@ -282,9 +287,8 @@ class SmartModelRouter:
             return 'storyteller_el' if context.get('reply_language') == 'el' else 'storyteller_en'
         if hint in ROLES:
             return hint
-        if task_type in (TaskType.DICE_ROLLING, TaskType.COMBAT):
-            return 'utility'
-        return 'storyteller_en'
+        # dice/combat and everything else alike: the model of the table's language
+        return 'storyteller_el' if context.get('reply_language') == 'el' else 'storyteller_en'
 
     @staticmethod
     def build_messages(prompt: str, context: Dict[str, Any]) -> List[Dict[str, str]]:

@@ -86,6 +86,12 @@ printf 'bind 127.0.0.1\nprotected-mode yes\ndir %s\nsave 900 1\n' "$DATA/redis" 
 if [ -n "$FROM" ]; then
   cp -a "$FROM/data/vector_db/." "$DATA/chroma/"
   [ -d "$FROM/data/chronicle_archive" ] && cp -a "$FROM/data/chronicle_archive/." "$DATA/chronicle_archive/"
+  # recorded voice clips and the spoken-line cache (the speech service's VOICE_CACHE_DIR)
+  for d in clips tts; do
+    if [ -d "$FROM/data/voice/cache/$d" ]; then
+      mkdir -p "$DATA/voice-cache/$d" && cp -an "$FROM/data/voice/cache/$d/." "$DATA/voice-cache/$d/"
+    fi
+  done
   cp "$FROM/backend/invites.json" "$SR_HOME/invites.json"
 fi
 [ -f "$SR_HOME/invites.json" ] || cp "$REPO/backend/invites.template.json" "$SR_HOME/invites.json"
