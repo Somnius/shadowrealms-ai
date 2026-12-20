@@ -154,7 +154,7 @@ ollama pull llama3.2:3b                 # utility model
 ./scripts/build-frontend.sh
 ```
 
-After that, `./site.sh start` is all you need after a reboot; `./site.sh status`, `stop` and `logs` are there too. See [RUNNING.md](RUNNING.md).
+After that, `./site.sh start` is all you need after a reboot; `./site.sh status`, `stop` and `logs` are there too, `./site.sh autostart off` keeps the containers from starting on their own, and `./site.sh gui` opens a small window with all of it. See [RUNNING.md](RUNNING.md).
 
 6. Optional, for the voice: set `SPEECH_SECRET` in `.env` and start the speech container with `docker compose --profile voice up -d speech` (an NVIDIA GPU for transcription; the voices run on the CPU). See [docs/VOICE.md](docs/VOICE.md).
 
@@ -202,6 +202,7 @@ The full list with versions, how Laya was trained, and how each release was buil
 - [SPEC.md](SPEC.md): the system specification: roles, rules, visibility, architecture, API and data model
 - [docs/README.md](docs/README.md): index of everything in `docs/`
 - [docs/TECH_STACK.md](docs/TECH_STACK.md): the AI models, technologies and tools used
+- [docs/LOCAL_GATE.md](docs/LOCAL_GATE.md): running the models through llama-swap and opencode-local-gate instead of LM Studio, with speed charts
 - Wiki: [Installation](https://github.com/Somnius/shadowrealms-ai/wiki/Installation), [Configuration](https://github.com/Somnius/shadowrealms-ai/wiki/Configuration), [Rules Editions](https://github.com/Somnius/shadowrealms-ai/wiki/Rules-Editions), [AI Models](https://github.com/Somnius/shadowrealms-ai/wiki/AI-Models), [Architecture](https://github.com/Somnius/shadowrealms-ai/wiki/Architecture), [Security](https://github.com/Somnius/shadowrealms-ai/wiki/Security), [Troubleshooting](https://github.com/Somnius/shadowrealms-ai/wiki/Troubleshooting)
 - [docs/CHANGELOG.md](docs/CHANGELOG.md): every release
 - [docs/VOICE.md](docs/VOICE.md): listening, speaking, translation and the speech service; plan in [docs/ROADMAP_VOICE.md](docs/ROADMAP_VOICE.md)

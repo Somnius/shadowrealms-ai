@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `./site.sh autostart on|off`: whether the containers come back whenever Docker starts (restart policy from `SR_RESTART` in `.env`), `./site.sh gui` (a small zenity window with start, stop, status and the switch) and `./site.sh install-launcher`. See RUNNING.md.
+- docs/LOCAL_GATE.md: LM Studio vs the local gate, with the measurements as charts.
+
+### Changed
+- `./site.sh start` no longer loads models into LM Studio when the site uses the local gate (that would fight the gate for the GPU again).
+
 ## [0.33.0] - 2026-12-20 - Local gate
 
 ### Added

@@ -2,12 +2,17 @@
 #
 # ShadowRealms AI — start, stop and check the whole site.
 #
-#   ./site.sh start     start LM Studio and its models, Docker if needed, every container,
-#                       and wait for the backend (--no-ai skips LM Studio)
+#   ./site.sh start     start Docker if needed, every container, and wait for the backend. With LM Studio it
+#                       also starts LM Studio and loads its models (--no-ai skips that); with the local gate
+#                       (LOCAL_GATE_SESSION in .env) nothing is preloaded: llama-swap loads models on demand
 #   ./site.sh stop      stop every container (data stays in the volumes and data/)
 #   ./site.sh restart   stop, then start
-#   ./site.sh status    containers, the site's answer, LM Studio and Ollama
+#   ./site.sh status    containers, the site's answer, the AI servers, and the autostart setting
 #   ./site.sh logs [service]   follow the logs (all services, or one: backend, nginx, ...)
+#   ./site.sh autostart on|off   on: the containers come back whenever Docker starts (restart: unless-stopped);
+#                       off: only when started here (restart: no). Saved as SR_RESTART in .env.
+#   ./site.sh gui       the same in a small zenity window
+#   ./site.sh install-launcher   add "ShadowRealms" to the app launcher (opens the gui)
 #
 # The voice container (profile "voice") is included when SPEECH_SECRET is set in .env.
 # See RUNNING.md.
@@ -45,8 +50,16 @@ site_answer() {
   echo "Site: http://localhost/ -> ${code:-no answer}${version:+, backend $version}"
 }
 
+uses_gate() { [ -f .env ] && grep -q '^LOCAL_GATE_SESSION=.\+' .env; }
+
 host_ai() {
-  if curl -s --max-time 3 http://localhost:1234/v1/models >/dev/null; then
+  if uses_gate; then
+    if curl -s --max-time 3 http://localhost:6262/gate/status >/dev/null; then
+      echo "Local gate: running (models load on the first request)"
+    else
+      echo "Local gate: not answering on :6262 (systemctl --user start llama-swap oc-gate)"
+    fi
+  elif curl -s --max-time 3 http://localhost:1234/v1/models >/dev/null; then
     echo "LM Studio: running"
   else
     echo "LM Studio: not answering on :1234 (run: lms server start, then load the models, see RUNNING.md)"
@@ -92,7 +105,11 @@ start_lm_studio() {
 }
 
 start() {
-  [ "${1:-}" = "--no-ai" ] || start_lm_studio
+  if uses_gate; then
+    host_ai
+  elif [ "${1:-}" != "--no-ai" ]; then
+    start_lm_studio
+  fi
   need_docker
   compose up -d
   wait_backend
@@ -107,7 +124,7 @@ stop() {
 
 status() {
   # Ask systemd, not docker: any docker call wakes the daemon through its socket,
-  # and the containers (restart: unless-stopped) would come up with it.
+  # and the containers (unless autostart is off) would come up with it.
   if ! systemctl is-active --quiet docker.service; then
     echo "Docker is not running, so the site is down. Start it with: ./site.sh start"
     host_ai
@@ -117,6 +134,83 @@ status() {
   echo
   site_answer
   host_ai
+  echo "Autostart with Docker: $(autostart_state)"
+}
+
+autostart_state() {
+  [ "$(sed -n 's/^SR_RESTART=//p' .env 2>/dev/null | tail -1)" = no ] && echo off || echo on
+}
+
+autostart() {
+  local policy
+  case "${1:-}" in
+    on) policy=unless-stopped ;;
+    off) policy=no ;;
+    *) echo "usage: ./site.sh autostart on|off" >&2; exit 2 ;;
+  esac
+  if grep -q '^SR_RESTART=' .env; then
+    sed -i "s/^SR_RESTART=.*/SR_RESTART=$policy/" .env
+  else
+    printf '\n# on: containers come back whenever Docker starts; no: only with ./site.sh start\nSR_RESTART=%s\n' "$policy" >> .env
+  fi
+  need_docker
+  local ids
+  ids=$(compose ps -aq)
+  # the existing containers too, so it applies without recreating them
+  [ -z "$ids" ] || docker update --restart "$policy" $ids >/dev/null
+  echo "Autostart with Docker: $1"
+}
+
+# Runs one ./site.sh command for the gui and shows how it went.
+gui_run() {
+  local out rc=0
+  out=$("$ROOT/site.sh" "$@" 2>&1) || rc=$?
+  if [ $rc -eq 0 ]; then
+    zenity --info --title "ShadowRealms" --width 420 --text "$(tail -6 <<<"$out")" 2>/dev/null || true
+  else
+    zenity --error --title "ShadowRealms" --width 420 --text "$(tail -10 <<<"$out")" 2>/dev/null || true
+  fi
+}
+
+gui() {
+  command -v zenity >/dev/null || { echo "zenity is not installed" >&2; exit 1; }
+  local up choice
+  while true; do
+    up=no
+    if systemctl is-active --quiet docker.service && [ -n "$(compose ps -q --status running backend 2>/dev/null)" ]; then
+      up=yes
+    fi
+    choice=$(zenity --list --title "ShadowRealms" --width 460 --height 380 \
+      --text "Site running: $up      Autostart with Docker: $(autostart_state)" \
+      --column "Action" --column "" \
+      "Start" "start the site and wait for it" \
+      "Stop" "stop every container (data is kept)" \
+      "Restart" "stop, then start" \
+      "Status" "containers, site, AI servers" \
+      "Open site" "http://localhost in the browser" \
+      "Autostart on" "come back whenever Docker starts" \
+      "Autostart off" "start only from here" \
+      2>/dev/null) || return 0
+    case "$choice" in
+      "Start") gui_run start ;;
+      "Stop") zenity --question --title "ShadowRealms" --text "Stop the site? Nobody can play until it is started again." 2>/dev/null && gui_run stop ;;
+      "Restart") gui_run restart ;;
+      "Status") "$ROOT/site.sh" status 2>&1 | zenity --text-info --title "ShadowRealms status" --width 560 --height 400 2>/dev/null || true ;;
+      "Open site") xdg-open http://localhost/ >/dev/null 2>&1 & ;;
+      "Autostart on") gui_run autostart on ;;
+      "Autostart off") gui_run autostart off ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+install_launcher() {
+  local d="$HOME/.local/share/applications"
+  mkdir -p "$d"
+  printf '%s\n' "[Desktop Entry]" "Type=Application" "Name=ShadowRealms" \
+    "Comment=Start, stop and check the ShadowRealms site" "Exec=$ROOT/site.sh gui" \
+    "Icon=applications-games" "Terminal=false" "Categories=Game;" > "$d/shadowrealms.desktop"
+  echo "Launcher added: $d/shadowrealms.desktop"
 }
 
 case "${1:-}" in
@@ -125,8 +219,11 @@ case "${1:-}" in
   restart) stop; start "${2:-}" ;;
   status) status ;;
   logs) need_docker; shift; compose logs -f --tail 100 "$@" ;;
+  autostart) autostart "${2:-}" ;;
+  gui) gui ;;
+  install-launcher) install_launcher ;;
   *)
-    sed -n '3,13p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '3,/^# See RUNNING/p' "$0" | sed 's/^# \{0,1\}//'
     exit 1
     ;;
 esac

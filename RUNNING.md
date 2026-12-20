@@ -2,9 +2,7 @@
 
 How to start, stop and check ShadowRealms AI on the machine it runs on. For the first install (`.env`, invite codes, downloading the models, building the frontend) see the [README](README.md#quick-start).
 
-## After a reboot
-
-Docker is not set to start at boot on this machine, and LM Studio does not start its server by itself, so after every reboot the site is down (nginx answers with nothing or a 502) until you run:
+## Starting it
 
 ```bash
 ./site.sh start
@@ -12,39 +10,48 @@ Docker is not set to start at boot on this machine, and LM Studio does not start
 
 It does, in order:
 
-1. Starts the LM Studio server and loads `llama-krikri-8b-instruct` (32768 context) and `text-embedding-bge-m3`, unless they are already loaded. Use `./site.sh start --no-ai` to skip this, or `KRIKRI_CONTEXT=16384 ./site.sh start` on a smaller card.
+1. The AI side:
+   - **With the local gate** (`LOCAL_GATE_SESSION` set in `.env`, see [docs/AI_SYSTEMS.md](docs/AI_SYSTEMS.md#local-gate-llama-swap-behind-opencode-local-gate-033)), nothing is preloaded: llama-swap loads each model on its first request and stops it after a few idle minutes. The script only checks that the gate answers.
+   - **With LM Studio**, it starts the LM Studio server and loads `llama-krikri-8b-instruct` (32768 context) and `text-embedding-bge-m3`, unless they are already loaded. Use `./site.sh start --no-ai` to skip this, or `KRIKRI_CONTEXT=16384 ./site.sh start` on a smaller card.
 2. Starts Docker if it is not running.
 3. Starts every container: nginx, backend, PostgreSQL, Redis, ChromaDB, monitoring, and the speech container when `SPEECH_SECRET` is set in `.env`.
-4. Waits until the backend is healthy, then prints what the site answers and whether LM Studio and Ollama are up.
+4. Waits until the backend is healthy, then prints what the site answers and whether the AI servers are up.
 
 When it ends with `Site: http://localhost/ -> 200, backend v…` the site is up.
-
-Ollama runs as its own system service and normally starts at boot; `./site.sh status` tells you if it isn't answering.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `./site.sh start` | Start LM Studio and its models, Docker and all containers, and wait for the backend. |
+| `./site.sh start` | Start Docker and all containers and wait for the backend (with LM Studio: also start it and load its models). |
 | `./site.sh start --no-ai` | The same without LM Studio. |
-| `./site.sh stop` | Stop all containers. Nothing is deleted: the database and files stay in the Docker volumes and `data/`. LM Studio is left running. |
+| `./site.sh stop` | Stop all containers. Nothing is deleted: the database and files stay in the Docker volumes and `data/`. |
 | `./site.sh restart` | Stop, then start. |
-| `./site.sh status` | The containers, the site's answer and the version, LM Studio and Ollama. It does not wake Docker if Docker is off. |
+| `./site.sh status` | The containers, the site's answer and the version, the AI servers, and the autostart setting. It does not wake Docker if Docker is off. |
 | `./site.sh logs` | Follow the logs of every container. `./site.sh logs backend` for one. Ctrl+C to leave. |
+| `./site.sh autostart off` | The containers start only with `./site.sh start` (or the window below), never on their own. |
+| `./site.sh autostart on` | The containers come back whenever Docker starts (the default). |
+| `./site.sh gui` | A small window (zenity) with Start, Stop, Restart, Status, Open site and the autostart switch. |
+| `./site.sh install-launcher` | Adds "ShadowRealms" to the app launcher; it opens the window. |
 
 `./docker-up.sh` still works: it only runs `docker compose up -d` (extra arguments pass through, e.g. `--build`).
 
-## Why stop with the script
+## Autostart
 
-The containers have `restart: unless-stopped`. Stopped with `./site.sh stop`, they stay stopped even when Docker restarts. Left running, they come back as soon as Docker starts, and any `docker` command (even `docker ps`) starts Docker through its socket.
+Every container has `restart: ${SR_RESTART:-unless-stopped}` in `docker-compose.yml`.
+
+- `autostart on` (`SR_RESTART=unless-stopped`): running containers come back as soon as Docker starts. Docker itself starts through its socket the first time anything runs a `docker` command (even `docker ps`), so after a reboot the site often comes back without you doing anything.
+- `autostart off` (`SR_RESTART=no`): the containers never start on their own; the site is up only after `./site.sh start`. Use it when the machine is mainly a workstation and the site runs only when you want to play.
+
+The switch saves `SR_RESTART` in `.env` and applies it to the existing containers at once (`docker update --restart`), so nothing has to be recreated. A container stopped with `./site.sh stop` stays stopped either way.
 
 ## When something is wrong
 
 - **502 Bad Gateway:** nginx is up but the backend isn't answering yet. Wait for `./site.sh start` to finish, or check `./site.sh logs backend`.
 - **No answer at all:** Docker or nginx is down. Run `./site.sh status`, then `./site.sh start`.
-- **The site loads but the Storyteller doesn't answer:** LM Studio is down or the model isn't loaded. Run `./site.sh status`; in a chronicle chat, `/ai health` checks LM Studio, Ollama and ChromaDB.
+- **The site loads but the Storyteller doesn't answer:** the AI server is down. Run `./site.sh status`: with the local gate, `systemctl --user start llama-swap oc-gate`; with LM Studio, the model may not be loaded. In a chronicle chat, `/ai health` checks the AI servers and ChromaDB. The first message after a while can take ~30 s while the model loads.
 - **After a code update:** `./scripts/build-frontend.sh` for the frontend, and `docker compose up -d --force-recreate backend` for the backend.
 
 ## Starting at boot instead
 
-If you ever want the containers back on their own after a reboot, enable Docker once with `sudo systemctl enable docker.service`. LM Studio would still need `lms server start` and the model loads, or `./site.sh start`.
+With `autostart on` the containers already come back once Docker runs. To have Docker itself start at boot (not only on its first use), enable it once with `sudo systemctl enable docker.service`.

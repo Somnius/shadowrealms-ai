@@ -113,7 +113,7 @@ services:
       - postgresql
       - monitoring
     network_mode: "host"
-    restart: unless-stopped
+    restart: ${SR_RESTART:-unless-stopped}  # SR_RESTART=no: start only with scripts/sr.sh
 
   # Speech (docs/VOICE.md): TTS + transcription jobs for the backend. Host network like the
   # backend, but it binds 127.0.0.1 only and every call needs SPEECH_SECRET.
@@ -140,7 +140,7 @@ services:
       - ./data/voice/models:/models:ro
       - ./data/voice/cache:/cache
     network_mode: "host"
-    restart: unless-stopped
+    restart: ${SR_RESTART:-unless-stopped}  # SR_RESTART=no: start only with scripts/sr.sh
 
   postgresql:
     image: postgres:16-alpine
@@ -158,7 +158,7 @@ services:
       - ./backend/init_postgresql_schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
     networks:
       - shadowrealms-network
-    restart: unless-stopped
+    restart: ${SR_RESTART:-unless-stopped}  # SR_RESTART=no: start only with scripts/sr.sh
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 10s
@@ -173,7 +173,7 @@ services:
       - ./data/vector_db:/data
     networks:
       - shadowrealms-network
-    restart: unless-stopped
+    restart: ${SR_RESTART:-unless-stopped}  # SR_RESTART=no: start only with scripts/sr.sh
 
   monitoring:
     build:
@@ -195,7 +195,7 @@ services:
               capabilities: [gpu]
     networks:
       - shadowrealms-network
-    restart: unless-stopped
+    restart: ${SR_RESTART:-unless-stopped}  # SR_RESTART=no: start only with scripts/sr.sh
 
   # Live-reload dev server. Not started by default: production is the static build in
   # frontend/build (./scripts/build-frontend.sh) served by nginx. Use `--profile dev`.
@@ -215,7 +215,7 @@ services:
       - backend
     networks:
       - shadowrealms-network
-    restart: unless-stopped
+    restart: ${SR_RESTART:-unless-stopped}  # SR_RESTART=no: start only with scripts/sr.sh
 
   redis:
     image: redis:7-alpine
@@ -225,7 +225,7 @@ services:
       - redis_data:/data
     networks:
       - shadowrealms-network
-    restart: unless-stopped
+    restart: ${SR_RESTART:-unless-stopped}  # SR_RESTART=no: start only with scripts/sr.sh
 
   nginx:
     image: nginx:alpine
@@ -239,7 +239,7 @@ services:
     depends_on:
       - backend
     network_mode: "host"
-    restart: unless-stopped
+    restart: ${SR_RESTART:-unless-stopped}  # SR_RESTART=no: start only with scripts/sr.sh
 
 volumes:
   redis_data:

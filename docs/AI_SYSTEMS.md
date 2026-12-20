@@ -189,6 +189,8 @@ A V5 chronicle can set `creation_settings.st_mode` to `'ai'` (chronicle settings
 
 ### Local gate: llama-swap behind opencode-local-gate (0.33)
 
+Full comparison with charts: [LOCAL_GATE.md](LOCAL_GATE.md).
+
 The backend can use [opencode-local-gate](https://github.com/Somnius/opencode-local-gate) instead of LM Studio: oc-gate (port 6262) queues requests per session in front of llama-swap (port 6263), which starts a model on its first request and stops it after a few idle minutes. The same machine can then serve the site and opencode coding sessions without the two fighting over the GPU. With LM Studio and the gate side by side, a model the gate had loaded (13.9 GB) made LM Studio fail every load ("unable to allocate CUDA0 buffer"), so players got the Ollama fallback and RAG got no embeddings.
 
 Setup (`.env`):
