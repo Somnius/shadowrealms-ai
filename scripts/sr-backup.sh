@@ -27,12 +27,15 @@ umask 077
 ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 cd "$ROOT"
 SR_HOME="${SR_HOME:-${SR_NATIVE_HOME:-$HOME/.local/share/shadowrealms}}"
+# KEY=value from the settings file, like native/render_env.py reads it ("export " and quotes allowed)
+get() {
+  [ -f "$SETTINGS" ] || return 0
+  sed -n "s/^\(export \)\{0,1\}$1=//p" "$SETTINGS" | tail -1 | sed "s/^'\(.*\)'$/\1/; s/^\"\(.*\)\"$/\1/"
+}
 MODE="${SR_BACKUP_MODE:-$( [ -f .env ] && sed -n 's/^SR_MODE=//p' .env | tail -1)}"
 MODE="${MODE:-docker}"
 if [ "$MODE" = native ]; then
-  DIR="${SR_BACKUP_DIR:-$SR_HOME/backups}"
   SETTINGS="$SR_HOME/settings.env"
-  get() { sed -n "s/^$1=//p" "$SETTINGS" | tail -1; }
   PGBIN="$SR_HOME/runtime/pgsql/bin"
   PGPORT="$(sed -n "s/^export SR_PG_PORT=//p" "$SR_HOME/run/ports.env" 2>/dev/null | tr -d "'" | tail -1)"
   PGPORT="${PGPORT:-$(get SR_PG_PORT)}"; PGPORT="${PGPORT:-5432}"
@@ -40,13 +43,13 @@ if [ "$MODE" = native ]; then
   FILES_BASE="$SR_HOME/data"; FILES=(voice-cache/clips chronicle_archive)
   INVITES="$SR_HOME/invites.json"
 else
-  DIR="${SR_BACKUP_DIR:-$ROOT/data/backups}"
   SETTINGS="$ROOT/.env"
-  get() { sed -n "s/^$1=//p" "$SETTINGS" | tail -1; }
   CHROMA_DIR="$ROOT/data/vector_db"
   FILES_BASE="$ROOT/data"; FILES=(voice/cache/clips chronicle_archive)
   INVITES="$ROOT/backend/invites.json"
 fi
+if [ "$MODE" = native ]; then DIR="${SR_BACKUP_DIR:-$(get SR_BACKUP_DIR)}"; DIR="${DIR:-$SR_HOME/backups}"
+else DIR="${SR_BACKUP_DIR:-$(get SR_BACKUP_DIR)}"; DIR="${DIR:-$ROOT/data/backups}"; fi
 PGUSER_="$(get POSTGRES_USER)"; PGDB_="$(get POSTGRES_DB)"
 NAME_RE='^sr-(native|docker)-[0-9]{8}-[0-9]{6}(-[a-z0-9-]{1,32})?\.tar$'
 
@@ -69,11 +72,11 @@ pg_version() {
 chroma_pause() {
   if [ "$MODE" = native ]; then
     local p; p=$(cat "$SR_HOME/run/chroma.pid" 2>/dev/null || true)
-    [ -n "$p" ] && kill -0 "$p" 2>/dev/null && kill -STOP "$p" && echo "$p" >"$WORK/.chroma-paused"
+    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null && kill -STOP "$p"; then echo "$p" >"$WORK/.chroma-paused"; return 0; fi
   else
-    docker compose pause chromadb >/dev/null 2>&1 && touch "$WORK/.chroma-paused"
+    docker compose pause chromadb >/dev/null 2>&1 && { touch "$WORK/.chroma-paused"; return 0; }
   fi
-  return 0
+  echo "sr-backup: ChromaDB isn't running or couldn't be paused: copying its files as they are" >&2
 }
 chroma_resume() {
   [ -f "$WORK/.chroma-paused" ] || return 0
@@ -118,7 +121,13 @@ create() {
   local version; version=$(sed -n 's/^VERSION=//p' "$ROOT/env.template" | tail -1)
   ( cd "$WORK" && python3 - "$MODE" "$version" "$(pg_version)" <<'PY'
 import hashlib, json, os, sys, time
-parts = {f: hashlib.sha256(open(f, "rb").read()).hexdigest() for f in sorted(os.listdir(".")) if not f.startswith(".")}
+def sha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+parts = {f: sha(f) for f in sorted(os.listdir(".")) if not f.startswith(".")}
 json.dump({"format": 1, "install": sys.argv[1], "app_version": sys.argv[2], "postgres": sys.argv[3],
            "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "parts": parts}, open("manifest.json", "w"), indent=1)
 PY
@@ -136,47 +145,96 @@ list() {
 
 verify() {
   need_name "${1:-}"
-  local t; t=$(mktemp -d); trap 'rm -rf "$t"' RETURN
-  tar -C "$t" -xf "$DIR/$1"
-  python3 - "$t" <<'PY'
+  local t rc=0; t=$(mktemp -d)
+  tar -C "$t" -xf "$DIR/$1" || rc=$?
+  [ $rc -eq 0 ] && { python3 - "$t" <<'PY' || rc=$?; }
 import hashlib, json, os, sys
 d = sys.argv[1]; m = json.load(open(os.path.join(d, "manifest.json")))
-bad = [f for f, h in m["parts"].items() if hashlib.sha256(open(os.path.join(d, f), "rb").read()).hexdigest() != h]
+def sha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+bad = [f for f, h in m["parts"].items() if sha(os.path.join(d, f)) != h]
 if bad: sys.exit("checksum mismatch: " + ", ".join(bad))
 print("ok", m["install"], m["app_version"], "postgres", m["postgres"], m["created"])
 PY
+  rm -rf "$t"
+  return $rc
+}
+
+# waits (up to 60 s) until the native backend, speech and ChromaDB processes are gone
+wait_stopped() {
+  [ "$MODE" = native ] || return 0
+  local n p alive
+  for _ in $(seq 120); do
+    alive=0
+    for n in backend speech chroma; do
+      p=$(cat "$SR_HOME/run/$n.pid" 2>/dev/null || true)
+      [ -n "$p" ] && kill -0 "$p" 2>/dev/null && alive=1
+    done
+    [ $alive = 0 ] && return 0
+    sleep 0.5
+  done
+  return 1
 }
 
 restore() {
   local name="${1:-}"; need_name "$name"
   [ "${2:-}" = --yes ] || die "restore replaces the database and ChromaDB: run it with --yes"
-  verify "$name" >/dev/null
+  # 1. everything is checked and unpacked before the site is touched
+  verify "$name" >/dev/null || die "$name doesn't pass verify"
   local t; t=$(mktemp -d "$DIR/.restore.XXXXXX")
   tar -C "$t" -xf "$DIR/$name"
-  local have; have=$(pg_version | cut -d. -f1); local was
-  was=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["postgres"].split(".")[0])' "$t/manifest.json")
-  [ "$have" = "$was" ] || die "backup is from PostgreSQL $was, this server is $have"
-  echo "pre-restore backup: $("$0" create --tag pre-restore)"
+  read -r was_install was_pg < <(python3 -c 'import json,sys;m=json.load(open(sys.argv[1]));print(m["install"],m["postgres"].split(".")[0])' "$t/manifest.json")
+  [ "$was_install" = "$MODE" ] || { rm -rf "$t"; die "$name is from the $was_install install, this is $MODE"; }
+  [ "$(pg_version | cut -d. -f1)" = "$was_pg" ] || { rm -rf "$t"; die "$name is from PostgreSQL $was_pg, this server is $(pg_version)"; }
+  if [ -f "$t/chroma.tar.gz" ]; then mkdir "$t/chroma" && tar -C "$t/chroma" -xzf "$t/chroma.tar.gz"; fi
+  # 2. a backup of what's there now, or no restore
+  local pre; pre=$("$0" create --tag pre-restore) || { rm -rf "$t"; die "the pre-restore backup failed, nothing was changed"; }
+  pre=${pre%% *}
+  echo "pre-restore backup: $pre"
+  # 3. from here on a failure says where it stopped and starts the site again
+  local step="stopping the site"
+  trap 'echo "sr-backup: restore failed while $step. Undo with: scripts/sr-backup.sh restore $pre --yes" >&2; rm -rf "$t"; ./site.sh start >/dev/null 2>&1 || true' ERR
+  set -E
   ./site.sh stop
+  wait_stopped || { step="waiting for the site to stop"; false; }
+  step="restoring the database"
   if [ "$MODE" = native ]; then
-    "$SR_HOME/runtime/pgsql/bin/pg_ctl" -D "$SR_HOME/data/pg" -l "$SR_HOME/logs/postgres.log" -o "-p $PGPORT" -w start >/dev/null
+    "$PGBIN/pg_ctl" -D "$SR_HOME/data/pg" status >/dev/null 2>&1 \
+      || "$PGBIN/pg_ctl" -D "$SR_HOME/data/pg" -l "$SR_HOME/logs/postgres.log" -o "-p $PGPORT" -w start >/dev/null
     PGPASSWORD="$(get POSTGRES_PASSWORD)" "$PGBIN/pg_restore" -h 127.0.0.1 -p "$PGPORT" -U "$PGUSER_" -d "$PGDB_" \
       --clean --if-exists --single-transaction --no-owner "$t/db.dump"
   else
     docker compose up -d postgresql >/dev/null
-    for _ in $(seq 30); do docker compose exec -T postgresql pg_isready >/dev/null 2>&1 && break; sleep 1; done
+    local ok=0
+    for _ in $(seq 30); do
+      docker compose exec -T postgresql sh -c 'pg_isready -U "$POSTGRES_USER"' >/dev/null 2>&1 && { ok=1; break; }
+      sleep 1
+    done
+    [ $ok = 1 ] || false
     docker compose exec -T postgresql sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --single-transaction --no-owner' <"$t/db.dump"
   fi
-  if [ -f "$t/chroma.tar.gz" ]; then
-    mkdir "$t/chroma" && tar -C "$t/chroma" -xzf "$t/chroma.tar.gz"
-    rm -rf "$CHROMA_DIR.old"; [ -d "$CHROMA_DIR" ] && mv "$CHROMA_DIR" "$CHROMA_DIR.old"
+  step="putting ChromaDB back"
+  local old=""
+  if [ -d "$t/chroma" ]; then
+    old="$CHROMA_DIR.old-$(date +%s)"
+    [ -d "$CHROMA_DIR" ] && mv "$CHROMA_DIR" "$old"
     mv "$t/chroma" "$CHROMA_DIR"
   fi
+  step="putting the files back"
   [ -f "$t/files.tar.gz" ] && tar -C "$FILES_BASE" -xzf "$t/files.tar.gz"
   [ -f "$t/invites.json" ] && cp "$t/invites.json" "$INVITES"
+  step="starting the site"
+  trap - ERR
+  set +E
   rm -rf "$t"
   ./site.sh start
-  rm -rf "$CHROMA_DIR.old"
+  if [ -n "$old" ] && [ -d "$old" ]; then
+    rm -rf "$old" 2>/dev/null || echo "sr-backup: couldn't remove $old (owned by another user?): remove it by hand" >&2
+  fi
   echo "restored $name"
 }
 
