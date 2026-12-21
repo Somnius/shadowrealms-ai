@@ -119,7 +119,8 @@ fi
 
 step "done"
 # A port below 1024 needs the bind permission on caddy, and a new caddy binary loses it.
-port=$(sed -n 's/^[[:space:]]*SR_HTTP_PORT[[:space:]]*=[[:space:]]*//p' "$SR_HOME/settings.env" 2>/dev/null | tail -1 | tr -d "\r\"' ")
+port=""
+[ -f "$SR_HOME/settings.env" ] && port=$(sed -n 's/^[[:space:]]*SR_HTTP_PORT[[:space:]]*=[[:space:]]*//p' "$SR_HOME/settings.env" | tail -1 | tr -d "\r\"' " || true)
 if [ -n "$port" ] && [ "$port" -lt 1024 ] 2>/dev/null \
    && ! getcap "$RT/bin/caddy" 2>/dev/null | grep -q cap_net_bind_service; then
   echo
