@@ -104,7 +104,7 @@ umask 022
 if [ ! -d "$SR_HOME/web" ]; then
   if [ -n "$FROM" ] && [ -f "$FROM/frontend/build/index.html" ]; then cp -a "$FROM/frontend/build" "$SR_HOME/web"
   elif [ -f "$REPO/frontend/build/index.html" ]; then cp -a "$REPO/frontend/build" "$SR_HOME/web"
-  else echo "note: no built frontend found; build it (scripts/build-frontend.sh) and copy frontend/build to $SR_HOME/web"
+  else echo "note: no built frontend found; build it ((cd frontend && npm ci && npm run build), or scripts/build-frontend.sh with Docker) and copy frontend/build to $SR_HOME/web"
   fi
 fi
 

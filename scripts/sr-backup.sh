@@ -164,6 +164,13 @@ PY
   return $rc
 }
 
+# stop/start the install this backup belongs to: on native its own sr-native.sh with this SR_HOME
+# (site.sh follows .env, which may say docker or point at another home)
+site_ctl() {
+  if [ "$MODE" = native ]; then SR_HOME="$SR_HOME" "$ROOT/native/sr-native.sh" "$1"
+  else ./site.sh "$1"; fi
+}
+
 # waits (up to 60 s) until the native backend, speech and ChromaDB processes are gone
 wait_stopped() {
   [ "$MODE" = native ] || return 0
@@ -197,9 +204,9 @@ restore() {
   echo "pre-restore backup: $pre"
   # 3. from here on a failure says where it stopped and starts the site again
   local step="stopping the site"
-  trap 'echo "sr-backup: restore failed while $step. Undo with: scripts/sr-backup.sh restore $pre --yes" >&2; rm -rf "$t"; ./site.sh start >/dev/null 2>&1 || true' ERR
+  trap 'echo "sr-backup: restore failed while $step. Undo with: scripts/sr-backup.sh restore $pre --yes" >&2; rm -rf "$t"; site_ctl start >/dev/null 2>&1 || true' ERR
   set -E
-  ./site.sh stop
+  site_ctl stop
   wait_stopped || { step="waiting for the site to stop"; false; }
   step="restoring the database"
   if [ "$MODE" = native ]; then
@@ -231,7 +238,7 @@ restore() {
   trap - ERR
   set +E
   rm -rf "$t"
-  ./site.sh start
+  site_ctl start
   if [ -n "$old" ] && [ -d "$old" ]; then
     rm -rf "$old" 2>/dev/null || echo "sr-backup: couldn't remove $old (owned by another user?): remove it by hand" >&2
   fi
