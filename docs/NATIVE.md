@@ -125,6 +125,17 @@ The live site runs from the native install since 2026-12-20. `./site.sh` drives 
 - `SR_TRUSTED_PROXY` in `settings.env` names the proxy in front. Caddy reads `X-Forwarded-For` right to left past it and sends the backend one entry, the player's address, the way nginx's realip did. A player sending their own header can't fake it.
 - Switching back to Docker: `./site.sh stop`, `./site.sh mode docker`, `./site.sh start`. Docker's data is where it was at the switch; anything written on native since then needs a `pg_dump` from native (port 55432) restored into the Docker database first.
 
+## Down alert
+
+`scripts/sr-down-alert.sh` sends you a Telegram message when the site stops answering, and another when it's back. Put a bot token (from @BotFather) and your chat id in `settings.env`:
+
+```
+SR_ALERT_TELEGRAM_TOKEN=...
+SR_ALERT_TELEGRAM_CHAT=...
+```
+
+then run `scripts/sr-down-alert.sh test` to check the message arrives, and `scripts/sr-down-alert.sh install` for a systemd user timer that checks every 5 minutes (`uninstall` removes it). It only alerts while the site is meant to be up: `./site.sh stop` never triggers it, a crash or a reboot does. A failed check is tried again 30 s later before it counts.
+
 ## No Ollama
 
 The native install doesn't need Ollama. `render_env.py` writes `OLLAMA_URL=` (empty), and then:
