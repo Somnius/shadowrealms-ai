@@ -118,4 +118,13 @@ if [ "${1:-}" = "--voice" ]; then
 fi
 
 step "done"
+# A port below 1024 needs the bind permission on caddy, and a new caddy binary loses it.
+port=$(sed -n 's/^[[:space:]]*SR_HTTP_PORT[[:space:]]*=[[:space:]]*//p' "$SR_HOME/settings.env" 2>/dev/null | tail -1 | tr -d "\r\"' ")
+if [ -n "$port" ] && [ "$port" -lt 1024 ] 2>/dev/null \
+   && ! getcap "$RT/bin/caddy" 2>/dev/null | grep -q cap_net_bind_service; then
+  echo
+  echo "The site uses port $port, and caddy can't bind it yet. Run once (as root):"
+  echo "  sudo setcap cap_net_bind_service=+ep $RT/bin/caddy"
+  echo
+fi
 du -sh "$RT"/* 2>/dev/null
