@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Backups: `scripts/sr-backup.sh` (create, list, verify, restore, prune) for both installs, Admin → Backups (back up now, list, download, delete), and a nightly backup on the native install. See docs/BACKUPS.md.
 - `SR_AUTO_JOIN_USERS`: site admins named there join every new chronicle automatically, with the role "admin", which doesn't count against max players.
 
 ### Changed

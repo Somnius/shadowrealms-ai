@@ -1,3 +1,4 @@
+import os
 from datetime import datetime
 
 from services import backups as b
@@ -38,3 +39,28 @@ def test_docker_cannot_create(monkeypatch):
     monkeypatch.setenv("SR_BACKUP_MODE", "native")
     monkeypatch.setenv("SR_BACKUP_NIGHTLY", "off")
     assert not b.nightly_on()
+
+
+def test_running_follows_the_script_lock(tmp_path, monkeypatch):
+    import fcntl
+    monkeypatch.setenv("SR_BACKUP_DIR", str(tmp_path))
+    assert b.status()["running"] is False
+    fd = os.open(tmp_path / ".lock", os.O_CREAT | os.O_RDWR)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        assert b.status()["running"] is True
+        assert b.start_create("manual") is False
+    finally:
+        os.close(fd)
+    assert b.status()["running"] is False
+
+
+def test_status_file_is_shared(tmp_path, monkeypatch):
+    monkeypatch.setenv("SR_BACKUP_DIR", str(tmp_path))
+    b._save_status(None, "disk full")
+    s = b.status()
+    assert s["error"] == "disk full" and s["last"] is None
+
+
+def test_name_with_newline_is_refused():
+    assert not b.valid_name("sr-native-20261221-000000-x-secrets.tar\n")

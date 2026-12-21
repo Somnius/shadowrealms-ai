@@ -121,6 +121,7 @@ All of it runs on your own server, in the optional speech service (Piper and Poc
 - Logins & lockouts: lift a lockout by username or IP, and a paged login audit.
 - Laya: label player chat and run an evaluation of the classifier against those labels ([docs/laya/](docs/laya/HOWTO.md)).
 - AI system: models per role, cloud keys, embeddings and re-embedding, and the speech recognition engine.
+- Backups: back up now, download and delete, plus a nightly backup on the native install; restore with `scripts/sr-backup.sh` ([docs/BACKUPS.md](docs/BACKUPS.md)).
 - Site admins listed in `SR_AUTO_JOIN_USERS` join every new chronicle automatically (as "admin", never taking a player's seat).
 
 ---
@@ -228,6 +229,7 @@ The full list with versions, how Laya was trained, and how each release was buil
 - [SPEC.md](SPEC.md): the system specification: roles, rules, visibility, architecture, API and data model
 - [docs/README.md](docs/README.md): index of everything in `docs/`
 - [docs/TECH_STACK.md](docs/TECH_STACK.md): the AI models, technologies and tools used
+- [docs/BACKUPS.md](docs/BACKUPS.md): backups from the admin panel, the nightly run and `scripts/sr-backup.sh` (including restore)
 - [docs/NATIVE.md](docs/NATIVE.md): the native install without Docker: what replaces each container, how to install or move over, disk, start time and speed measured side by side
 - [docs/LOCAL_GATE.md](docs/LOCAL_GATE.md): running the models through llama-swap and opencode-local-gate instead of LM Studio, with speed charts
 - Wiki: [Installation](https://github.com/Somnius/shadowrealms-ai/wiki/Installation), [Configuration](https://github.com/Somnius/shadowrealms-ai/wiki/Configuration), [Rules Editions](https://github.com/Somnius/shadowrealms-ai/wiki/Rules-Editions), [AI Models](https://github.com/Somnius/shadowrealms-ai/wiki/AI-Models), [Architecture](https://github.com/Somnius/shadowrealms-ai/wiki/Architecture), [Security](https://github.com/Somnius/shadowrealms-ai/wiki/Security), [Troubleshooting](https://github.com/Somnius/shadowrealms-ai/wiki/Troubleshooting)

@@ -1687,6 +1687,7 @@ def admin_backups_list():
         'can_create': backups.can_create(),
         'install': backups.mode(),
         'nightly': backups.nightly_on(),
+        'keep': backups._keep(),
     }), 200
 
 

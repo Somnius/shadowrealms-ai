@@ -62,6 +62,7 @@ services:
       - LM_STUDIO_URL=${LM_STUDIO_URL:-http://localhost:1234}
       - LOCAL_GATE_SESSION=${LOCAL_GATE_SESSION:-}
       - SR_AUTO_JOIN_USERS=${SR_AUTO_JOIN_USERS:-}
+      - SR_BACKUP_DIR=/app/data/backups
       - EMBEDDING_URL=${EMBEDDING_URL:-}
       - LM_STUDIO_API_KEY=${LM_STUDIO_API_KEY:-}
       # auto / empty = prefer loaded LLM via GET /api/v1/models, else GET /v1/models (see lm_studio_model.py)

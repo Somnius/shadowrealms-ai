@@ -12,6 +12,7 @@ the panel only lists and downloads; backups are made with the script on the host
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -46,7 +47,7 @@ def can_create() -> bool:
 
 
 def valid_name(name: str) -> bool:
-    return bool(name) and bool(NAME_RE.match(name))
+    return bool(name) and bool(NAME_RE.fullmatch(name))
 
 
 def downloadable(name: str) -> bool:
@@ -84,13 +85,53 @@ def list_backups() -> List[Dict]:
     return out
 
 
-_status: Dict = {"running": False, "last": None, "error": None}
 _status_lock = threading.Lock()
+_local_running = False
+
+
+def _lock_held() -> bool:
+    """True while any process holds the script's lock (a backup is running)."""
+    import fcntl
+    path = os.path.join(backup_dir(), ".lock")
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+
+
+def _status_file() -> str:
+    return os.path.join(backup_dir(), ".status.json")
+
+
+def _save_status(last: Optional[str], error: Optional[str]) -> None:
+    try:
+        tmp = _status_file() + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({"last": last, "error": error, "at": int(time.time())}, f)
+        os.replace(tmp, _status_file())
+    except OSError as e:
+        logger.warning("backup status not saved: %s", type(e).__name__)
 
 
 def status() -> Dict:
+    """Shared by every worker: running from the lock, last result from .status.json."""
+    out = {"running": False, "last": None, "error": None, "at": None}
+    try:
+        with open(_status_file()) as f:
+            out.update({k: v for k, v in json.load(f).items() if k in ("last", "error", "at")})
+    except (OSError, ValueError):
+        pass
     with _status_lock:
-        return dict(_status)
+        out["running"] = _local_running or _lock_held()
+    return out
 
 
 def _run(args: List[str], timeout: int = 1800) -> subprocess.CompletedProcess:
@@ -99,28 +140,34 @@ def _run(args: List[str], timeout: int = 1800) -> subprocess.CompletedProcess:
     return subprocess.run([SCRIPT, *args], capture_output=True, text=True, timeout=timeout, env=env)
 
 
-def _create_job(tag: str) -> None:
+def _create_job(tag: str) -> bool:
+    global _local_running
+    ok = False
     try:
         r = _run(["create", "--tag", tag])
-        with _status_lock:
-            if r.returncode == 0:
-                _status.update(last=(r.stdout.strip().split() or [None])[0], error=None)
-            else:
-                _status.update(error=(r.stderr.strip().splitlines() or ["backup failed"])[-1][:200])
+        if r.returncode == 0:
+            ok = True
+            _save_status((r.stdout.strip().split() or [None])[0], None)
+        else:
+            err = (r.stderr.strip().splitlines() or ["backup failed"])[-1][:200]
+            logger.warning("backup (%s) failed: %s", tag, err)
+            _save_status(None, err)
     except Exception as e:  # noqa: BLE001
-        with _status_lock:
-            _status.update(error=type(e).__name__)
+        logger.warning("backup (%s) failed: %s", tag, type(e).__name__)
+        _save_status(None, type(e).__name__)
     finally:
         with _status_lock:
-            _status["running"] = False
+            _local_running = False
+    return ok
 
 
 def start_create(tag: str = "manual") -> bool:
-    """Start a backup in the background; False if one is already running."""
+    """Start a backup in the background; False if one is already running (in any worker)."""
+    global _local_running
     with _status_lock:
-        if _status["running"]:
+        if _local_running or _lock_held():
             return False
-        _status.update(running=True, error=None)
+        _local_running = True
     threading.Thread(target=_create_job, args=(tag,), name="backup", daemon=True).start()
     return True
 
@@ -168,13 +215,18 @@ def nightly_due(now: datetime, backups: List[Dict], hour: int) -> bool:
 
 
 def _loop() -> None:
+    global _local_running
+    retry_after = 0.0
     while True:
         try:
-            if nightly_on() and not status()["running"] and nightly_due(datetime.now(), list_backups(), _hour()):
+            if (nightly_on() and time.time() >= retry_after and not status()["running"]
+                    and nightly_due(datetime.now(), list_backups(), _hour())):
                 with _status_lock:
-                    _status.update(running=True, error=None)
-                _create_job("nightly")
-                _run(["prune", str(_keep())], timeout=120)
+                    _local_running = True
+                if _create_job("nightly"):
+                    _run(["prune", str(_keep())], timeout=120)
+                else:
+                    retry_after = time.time() + 3600  # a failing backup is tried once an hour, not every 10 minutes
         except Exception as e:  # noqa: BLE001
             logger.warning("nightly backup: %s", type(e).__name__)
         time.sleep(600)

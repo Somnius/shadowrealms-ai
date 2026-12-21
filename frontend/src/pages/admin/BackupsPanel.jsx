@@ -63,7 +63,7 @@ export default function BackupsPanel() {
           <>
             <p className="sr-admin__muted">
               {d.nightly
-                ? t('admin:backups.nightlyOn', 'A nightly backup runs once a day; the newest 7 are kept.')
+                ? t('admin:backups.nightlyOn', 'A nightly backup runs once a day; the newest 7 are kept.').replace('7', String(d.keep || 7))
                 : t('admin:backups.nightlyOff', 'No nightly backup on this install.')}
             </p>
             {d.can_create ? (
