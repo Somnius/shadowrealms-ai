@@ -5,6 +5,7 @@ Bound to 127.0.0.1; every call needs the X-Speech-Secret header (SPEECH_SECRET).
 import hmac
 import logging
 import os
+import re
 import shutil
 import threading
 import time
@@ -150,12 +151,25 @@ def _idle_loop():
         whisper.unload_if_idle()
 
 
+def _remove(path):
+    """Delete a file or folder; one that is already gone or can't be deleted is left."""
+    if os.path.isdir(path):
+        shutil.rmtree(path, ignore_errors=True)
+        return
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        log.warning("could not remove %s (%s)", os.path.basename(path)[:8], type(e).__name__)
+
+
 @app.on_event("startup")
 def _startup():
     for d in (TTS_DIR, CLIP_DIR, TMP_DIR):
         os.makedirs(d, exist_ok=True)
-    for f in os.listdir(TMP_DIR):  # leftovers from a crash
-        shutil.rmtree(os.path.join(TMP_DIR, f), ignore_errors=True)
+    for f in os.listdir(TMP_DIR):  # leftovers from a crash: folders and raw uploads
+        _remove(os.path.join(TMP_DIR, f))
     diskcache.evict_lru(TTS_DIR, config.TTS_CACHE_BYTES)
     tts_lane.start()
     cloud_lane.start()
@@ -265,19 +279,24 @@ def tts_audio_delete(key: str):
 @app.post("/stt", dependencies=[Depends(auth)])
 def stt(file: UploadFile = File(...), lang: str = Form(...), max_seconds: int = Form(0),
         prompt: str = Form(""), check: int = Form(0), engine: str = Form(""), phrases: str = Form(""),
-        threads: int = Form(0), beam: int = Form(0), retry_empty: int = Form(1)):
+        threads: int = Form(0), beam: int = Form(0), retry_empty: int = Form(1),
+        clip: str = Form("")):
     check_lang(lang)
     prompt = " ".join(prompt.split())[: config.PROMPT_MAX_CHARS]
     engine = engine or config.STT_ENGINE
     if engine not in config.STT_ENGINES:
         raise Refused("bad_engine", "auto, tinyasr or whisper")
+    # the backend picks the id, so it can delete the file even when our answer never reaches it
+    clip = clip or uuid.uuid4().hex
+    if not re.fullmatch(r"[0-9a-f]{32}", clip):
+        raise Refused("bad_clip_id")
     # tinyasr's bias: one name per line (at most 200, 8000 characters)
     names = [n.strip()[:80] for n in phrases.replace("\r", "").split("\n") if n.strip()][:200]
     limit = min(max_seconds, config.CLIP_MAX_SECONDS) if max_seconds > 0 else config.CLIP_MAX_SECONDS
     if stt_lane.q.full():
         raise Refused("queue_full")
-    clip = uuid.uuid4().hex
     raw = os.path.join(TMP_DIR, clip + ".upload")
+    ogg = os.path.join(CLIP_DIR, clip + ".ogg")
     try:
         n = 0
         with open(raw, "wb") as f:
@@ -288,20 +307,20 @@ def stt(file: UploadFile = File(...), lang: str = Form(...), max_seconds: int = 
                 f.write(chunk)
         check_size(n, config.CLIP_MAX_BYTES)
         dur = check_probe(audio.probe(raw), limit)
-        ogg = os.path.join(CLIP_DIR, clip + ".ogg")
         audio.to_opus(raw, ogg, config.CLIP_BITRATE, max_seconds=limit)
         if dur is None:
             real = dur = audio.duration(ogg)
             if real > limit + 0.5:
-                os.remove(ogg)
                 raise Refused("too_long", f"max {limit} s")
+        return stt_lane.submit(dict(ogg=ogg, lang=lang, clip=clip, prompt=prompt, check=bool(check), engine=engine,
+                                    phrases=names, threads=max(0, min(threads, 8)), beam=max(0, min(beam, 8)),
+                                    retry_empty=bool(retry_empty)),
+                               dict(clip=clip, duration=round(dur, 2)))
+    except Exception:  # refused (the queue may have filled meanwhile): no recording stays
+        _remove(ogg)
+        raise
     finally:
-        if os.path.exists(raw):
-            os.remove(raw)
-    return stt_lane.submit(dict(ogg=ogg, lang=lang, clip=clip, prompt=prompt, check=bool(check), engine=engine,
-                                phrases=names, threads=max(0, min(threads, 8)), beam=max(0, min(beam, 8)),
-                                retry_empty=bool(retry_empty)),
-                          dict(clip=clip, duration=round(dur, 2)))
+        _remove(raw)
 
 
 @app.get("/stt/{job_id}", dependencies=[Depends(auth)])
@@ -322,8 +341,12 @@ def clip_audio(clip: str, fmt: str = "ogg"):
     if fmt == "m4a":
         m4a = ogg[:-4] + ".m4a"
         if not os.path.exists(m4a):  # AAC copy made on first request, kept beside the Ogg
-            audio.to_m4a(ogg, m4a + ".tmp")
-            os.replace(m4a + ".tmp", m4a)
+            tmp = os.path.join(TMP_DIR, uuid.uuid4().hex + ".m4a")  # own file: two may ask at once
+            try:
+                audio.to_m4a(ogg, tmp)
+                os.replace(tmp, m4a)
+            finally:
+                _remove(tmp)
         return FileResponse(m4a, media_type="audio/mp4")
     return FileResponse(ogg, media_type="audio/ogg")
 

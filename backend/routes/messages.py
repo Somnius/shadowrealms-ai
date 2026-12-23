@@ -6,7 +6,7 @@ Handles saving and retrieving messages for campaigns and locations
 import os
 from typing import Optional
 
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, Response, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from database import (
     ensure_location_reads_table,
@@ -25,7 +25,12 @@ from services.location_access import (
     closed_location_error_response,
     user_can_bypass_closed_location,
 )
-from services.playing_character import effective_playing_character_id
+from services.playing_character import (
+    effective_playing_character_id,
+    is_campaign_storyteller_or_staff,
+)
+from services.play_suspension import suspension_for
+from services.chat_images import image_ref_sql, load_image
 from services.assistant_grants import ALLOWED_ROLES, assistant_post_allowed
 from services.dice_markers import is_dice_kind, sanitize_marker
 from services.message_actions import (
@@ -46,6 +51,15 @@ import logging
 from services.log_safety import safe_log_value
 
 logger = logging.getLogger(__name__)
+
+# A typed line has the same limit as what the AI accepts (routes/ai.py MAX_CHAT_MESSAGE_CHARS);
+# Storyteller replies saved by the client get more room.
+MAX_USER_MESSAGE_CHARS = 8000
+MAX_ASSISTANT_MESSAGE_CHARS = 32000
+CLIENT_MESSAGE_TYPES = ('ic', 'ooc', 'action', 'system')
+
+# A deleted room (locations.is_active FALSE) keeps its rows but is gone for readers and posters.
+_ROOM_ACTIVE = "(l.is_active IS NULL OR l.is_active = TRUE)"
 
 messages_bp = Blueprint('messages', __name__)
 
@@ -81,7 +95,7 @@ def room_visible(cursor, campaign_id: int, location_id: int, user_id: int) -> bo
     if not _campaign_accessible_to_viewer(cursor, campaign_id, user_id):
         return False
     cursor.execute(
-        "SELECT is_open FROM locations WHERE id = %s AND campaign_id = %s",
+        f"SELECT l.is_open FROM locations l WHERE l.id = %s AND l.campaign_id = %s AND {_ROOM_ACTIVE}",
         (location_id, campaign_id),
     )
     loc = cursor.fetchone()
@@ -139,9 +153,9 @@ _MESSAGE_SELECT = """
         m.created_at,
         u.username,
         u.role as poster_role,
-        u.player_avatar_url as player_avatar_url,
+        {avatar} as player_avatar_url,
         c.name as character_name,
-        c.portrait_url as character_portrait_url,
+        {portrait} as character_portrait_url,
         m.ai_message_kind,
         m.speaker_mode,
         m.source,
@@ -164,7 +178,11 @@ _MESSAGE_SELECT = """
     LEFT JOIN messages rm ON rm.id = m.reply_to_id
     LEFT JOIN users ru ON ru.id = rm.user_id
     LEFT JOIN characters rc ON rc.id = rm.character_id
-"""
+""".format(
+    # An uploaded picture goes out as a short link (routes below), not as its data on every row.
+    avatar=image_ref_sql('user', 'u.id', 'u.player_avatar_url'),
+    portrait=image_ref_sql('character', 'c.id', 'c.portrait_url'),
+)
 
 
 def _message_dict_from_row(row, allow_hidden: bool = True) -> dict:
@@ -205,6 +223,33 @@ def _message_dict_from_row(row, allow_hidden: bool = True) -> dict:
         'orig_lang': row.get('orig_lang'),
     }
 
+@messages_bp.route('/chat-images/<kind>/<int:item_id>', methods=['GET'])
+def chat_image(kind, item_id):
+    """An uploaded avatar or portrait, by the link chat rows carry (services/chat_images.py).
+
+    No session: an <img> can't send one. The v key in the link stands in for it.
+    """
+    conn = None
+    try:
+        conn = get_db()
+        image = load_image(conn.cursor(), kind, item_id, request.args.get('v') or '')
+    except Exception as e:
+        logger.error(f"Error loading chat image: {e}")
+        return jsonify({'error': 'Failed to load image'}), 500
+    finally:
+        if conn is not None:
+            conn.close()
+    if not image:
+        return jsonify({'error': 'Image not found'}), 404
+    mime, raw = image
+    resp = Response(raw, mimetype=mime)
+    # The link changes with the picture, so it can be cached for good.
+    resp.headers['Cache-Control'] = 'private, max-age=31536000, immutable'
+    resp.headers['X-Content-Type-Options'] = 'nosniff'
+    resp.headers['Content-Security-Policy'] = "default-src 'none'; sandbox"
+    return resp
+
+
 @messages_bp.route('/campaigns/<int:campaign_id>/locations/<int:location_id>', methods=['GET'])
 @jwt_required()
 def get_messages(campaign_id, location_id):
@@ -244,11 +289,11 @@ def get_messages(campaign_id, location_id):
             return jsonify({'error': 'Unauthorized or campaign not found'}), 403
 
         cursor.execute(
-            """
+            f"""
             SELECT l.is_open, l.closure_reason, c.game_system
             FROM locations l
             JOIN campaigns c ON c.id = l.campaign_id
-            WHERE l.id = %s AND l.campaign_id = %s
+            WHERE l.id = %s AND l.campaign_id = %s AND {_ROOM_ACTIVE}
             """,
             (location_id, campaign_id),
         )
@@ -335,6 +380,13 @@ def get_messages(campaign_id, location_id):
         return jsonify({'error': 'Failed to fetch messages'}), 500
 
 
+def _first_unread_hidden_filter(cursor, user_id: int, campaign_id: int) -> str:
+    """SQL that keeps hidden rolls out of the read state for viewers who don't get them."""
+    if is_campaign_storyteller_or_staff(cursor, user_id, campaign_id):
+        return ""
+    return hidden_dice_sql_filter('ai_message_kind')
+
+
 @messages_bp.route('/campaigns/<int:campaign_id>/locations/<int:location_id>/read-state', methods=['GET'])
 @jwt_required()
 def get_location_read_state(campaign_id, location_id):
@@ -357,11 +409,11 @@ def get_location_read_state(campaign_id, location_id):
             return jsonify({'error': 'Unauthorized or campaign not found'}), 403
 
         cursor.execute(
-            """
+            f"""
             SELECT l.is_open, l.closure_reason, c.game_system
             FROM locations l
             JOIN campaigns c ON c.id = l.campaign_id
-            WHERE l.id = %s AND l.campaign_id = %s
+            WHERE l.id = %s AND l.campaign_id = %s AND {_ROOM_ACTIVE}
             """,
             (location_id, campaign_id),
         )
@@ -402,25 +454,28 @@ def get_location_read_state(campaign_id, location_id):
         last_read_message_id = rs.get('last_read_message_id')
         last_read_at = rs.get('last_read_at')
 
-        # Find first unread message
+        # Find first unread message, among the rows this viewer gets (hidden rolls: staff only)
+        hidden_filter = _first_unread_hidden_filter(cursor, user_id, campaign_id)
         if last_read_message_id:
-            cursor.execute("""
+            cursor.execute(f"""
                 SELECT id, created_at
                 FROM messages
                 WHERE campaign_id = %s
                   AND location_id = %s
                   AND id > %s
                   AND COALESCE(ai_message_kind, '') NOT LIKE 'dice_animation%%'
+                  {hidden_filter}
                 ORDER BY id ASC
                 LIMIT 1
             """, (campaign_id, location_id, last_read_message_id))
         else:
-            cursor.execute("""
+            cursor.execute(f"""
                 SELECT id, created_at
                 FROM messages
                 WHERE campaign_id = %s
                   AND location_id = %s
                   AND COALESCE(ai_message_kind, '') NOT LIKE 'dice_animation%%'
+                  {hidden_filter}
                 ORDER BY id ASC
                 LIMIT 1
             """, (campaign_id, location_id))
@@ -459,9 +514,12 @@ def set_location_read_state(campaign_id, location_id):
         conn = get_db()
         cursor = conn.cursor()
         ensure_location_reads_table(cursor)
+        ensure_locations_player_access_columns(cursor)
 
         if not _campaign_accessible_to_viewer(cursor, campaign_id, user_id):
             return jsonify({'error': 'Unauthorized or campaign not found'}), 403
+        if not room_visible(cursor, campaign_id, location_id, user_id):
+            return jsonify({'error': 'Location not found'}), 404
 
         cursor.execute("SELECT role FROM users WHERE id = %s", (user_id,))
         viewer = cursor.fetchone() or {}
@@ -479,11 +537,13 @@ def set_location_read_state(campaign_id, location_id):
         if not cursor.fetchone():
             return jsonify({'error': 'Character not found'}), 404
 
-        # Verify message is in this location/campaign
-        cursor.execute("""
+        # Verify message is in this location/campaign, and one this viewer gets
+        hidden_filter = _first_unread_hidden_filter(cursor, user_id, campaign_id)
+        cursor.execute(f"""
             SELECT id, created_at
             FROM messages
             WHERE id = %s AND campaign_id = %s AND location_id = %s
+              {hidden_filter}
         """, (last_read_message_id, campaign_id, location_id))
         msg = cursor.fetchone()
         if not msg:
@@ -510,13 +570,14 @@ def set_location_read_state(campaign_id, location_id):
         rs = cursor.fetchone() or {}
 
         # First unread after update
-        cursor.execute("""
+        cursor.execute(f"""
             SELECT id, created_at
             FROM messages
             WHERE campaign_id = %s
               AND location_id = %s
               AND id > %s
               AND COALESCE(ai_message_kind, '') NOT LIKE 'dice_animation%%'
+              {hidden_filter}
             ORDER BY id ASC
             LIMIT 1
         """, (campaign_id, location_id, rs.get('last_read_message_id') or 0))
@@ -552,7 +613,13 @@ def save_message(campaign_id, location_id):
         content = data.get('content')
         if not isinstance(content, str):
             return jsonify({'error': 'Message content must be a string'}), 400
-        message_type = data.get('message_type', 'ic')  # ic, ooc, system, action
+        # ic, ooc, action; system only from site admins (checked below)
+        message_type = data.get('message_type')
+        if message_type is None:
+            message_type = 'ic'
+        if not isinstance(message_type, str) or message_type.strip().lower() not in CLIENT_MESSAGE_TYPES:
+            return jsonify({'error': 'Invalid message type', 'code': 'invalid_message_type'}), 400
+        message_type = message_type.strip().lower()
         # 'user', or 'assistant' for AI Storyteller lines; assistant is checked below
         # (services/assistant_grants.py): only text the AI endpoints handed this user, or admins.
         role = str(data.get('role') or 'user').strip().lower()
@@ -576,6 +643,13 @@ def save_message(campaign_id, location_id):
         
         if not content.strip():
             return jsonify({'error': 'Message content cannot be empty'}), 400
+        max_chars = MAX_ASSISTANT_MESSAGE_CHARS if role == 'assistant' else MAX_USER_MESSAGE_CHARS
+        if len(content) > max_chars:
+            return jsonify({
+                'error': f'Message is too long (max {max_chars} characters)',
+                'code': 'message_too_long',
+                'max_chars': max_chars,
+            }), 400
 
         raw_reply = data.get('reply_to_id')
         reply_to_id = None
@@ -645,11 +719,11 @@ def save_message(campaign_id, location_id):
         
         # Verify location exists in this campaign AND get location type + access
         cursor.execute(
-            """
+            f"""
             SELECT l.id, l.type, l.is_open, l.closure_reason, c.game_system
             FROM locations l
             JOIN campaigns c ON c.id = l.campaign_id
-            WHERE l.id = %s AND l.campaign_id = %s
+            WHERE l.id = %s AND l.campaign_id = %s AND {_ROOM_ACTIVE}
             """,
             (location_id, campaign_id),
         )
@@ -667,6 +741,17 @@ def save_message(campaign_id, location_id):
             )
 
         location_type = location_row['type']
+
+        if message_type == 'system':
+            # An author-less notice line: only the admin dice flow posts one from a client.
+            cursor.execute("SELECT role FROM users WHERE id = %s", (user_id,))
+            poster = cursor.fetchone() or {}
+            if (poster.get('role') or '').strip().lower() != 'admin':
+                conn.rollback()
+                return jsonify({
+                    'error': 'System lines are posted by the site.',
+                    'code': 'system_message_forbidden',
+                }), 403
 
         if ai_message_kind and is_dice_kind(ai_message_kind):
             cursor.execute("SELECT role FROM users WHERE id = %s", (user_id,))
@@ -699,6 +784,8 @@ def save_message(campaign_id, location_id):
                     f"(not an AI reply issued to them)"
                 )
                 return jsonify({'error': 'Only the AI Storyteller can post as the Storyteller.'}), 403
+            # A Storyteller line belongs to no character; a client-sent id is not checked, so drop it.
+            character_id = None
         
         # CHECK FOR OOC VIOLATIONS (only for user messages, not AI; never for staff)
         ooc_warning = None
@@ -850,6 +937,11 @@ def save_message(campaign_id, location_id):
                     if fallback:
                         character_id = fallback['id']
 
+                held = suspension_for(cursor, character_id)
+                if held:
+                    conn.rollback()
+                    return jsonify(held), 403
+
         if reply_to_id is not None:
             # Same room, still there, and visible to the poster (hidden rolls: staff only).
             cursor.execute(
@@ -957,8 +1049,7 @@ def save_message(campaign_id, location_id):
         
         # Store message embedding in ChromaDB for semantic search
         try:
-            from services.rag_service import get_rag_service
-            rag_service = get_rag_service()
+            from services.rag_service import queue_message_embedding
             
             # Get character name if applicable
             character_name = None
@@ -968,17 +1059,18 @@ def save_message(campaign_id, location_id):
                 if char:
                     character_name = char.get('name') if isinstance(char, dict) else char[0]
             
-            # Embed the message
-            rag_service.store_message_embedding(
+            # Embedded in the background (a busy embedder must not hold the request); hidden
+            # rolls and /ai command lines are left out by kind.
+            queue_message_embedding(
                 message_id=message_id,
                 campaign_id=campaign_id,
                 location_id=location_id,
                 user_id=user_id,
                 content=content,
                 role=role,
-                character_name=character_name
+                character_name=character_name,
+                kind=ai_message_kind,
             )
-            logger.info(f"Message {message_id} embedded for semantic search")
         except Exception as e:
             # Don't fail the request if embedding fails
             logger.warning(f"Failed to embed message: {e}")

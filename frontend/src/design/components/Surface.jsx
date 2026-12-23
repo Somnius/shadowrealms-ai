@@ -1,6 +1,7 @@
 import React from 'react';
 import { FogLayer } from '../atmosphere/Atmosphere';
 import Glyph from '../glyphs/Glyph';
+import { ownImage } from '../../utils/ownImage';
 import { cx } from './internal';
 import './display.css';
 
@@ -106,7 +107,8 @@ export function Avatar({ src, name, alt, size = 40, sigil = 'logo-mark', presenc
   const [failed, setFailed] = React.useState(false);
   React.useEffect(() => setFailed(false), [src]);
   const label = alt != null ? alt : name || '';
-  const showImg = src && !failed;
+  const image = ownImage(src);
+  const showImg = image && !failed;
   return (
     <span
       className={cx('sr-avatar', className)}
@@ -117,7 +119,7 @@ export function Avatar({ src, name, alt, size = 40, sigil = 'logo-mark', presenc
       {...rest}
     >
       {showImg ? (
-        <img className="sr-avatar__img" src={src} alt={label} onError={() => setFailed(true)} />
+        <img className="sr-avatar__img" src={image} alt={label} onError={() => setFailed(true)} />
       ) : (
         <>
           <Glyph name={sigil} size={Math.round(size * 0.86)} className="sr-avatar__sigil" />

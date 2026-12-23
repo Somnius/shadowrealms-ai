@@ -55,6 +55,24 @@ def delete_slash_ai_messages(conn, campaign_id: int, location_id: int) -> int:
     for mid in ids:
         cur.execute("DELETE FROM messages WHERE id = %s", (mid,))
     conn.commit()
+    # As for a single deleted message: its spoken audio goes too, and the line must not come
+    # back as AI memory. Both best effort.
+    try:
+        from services.voice_audio import forget_message_audio
+        from services.voice_clips import forget_message_clips
+
+        forget_message_audio(cur, ids)
+        forget_message_clips(cur, ids)
+        conn.commit()
+    except Exception as e:  # noqa: BLE001
+        conn.rollback()
+        logger.warning("clean ai: failed to drop voice audio: %s", e)
+    try:
+        from services.rag_service import get_rag_service
+
+        get_rag_service().delete_message_embeddings(ids, campaign_id)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("clean ai: failed to drop message embeddings: %s", e)
     logger.info(
         "clean ai: deleted %s messages in campaign=%s location=%s",
         len(ids),

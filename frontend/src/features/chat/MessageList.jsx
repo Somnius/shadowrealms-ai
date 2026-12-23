@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { EmptyState, Glyph, Spinner, useReducedMotionPref } from '../../design';
+import { Button, EmptyState, Glyph, Spinner, useReducedMotionPref } from '../../design';
 import { buildTimeline } from './grouping';
 import { markersById, messageKind } from './messageModel';
 import { anchoredScrollTop } from './messageRules';
@@ -44,6 +44,7 @@ export default function MessageList({
   hasMore = false,
   loadingOlder = false,
   onLoadOlder,
+  onRetry,
 }) {
   const ref = useRef(null);
   const reduced = useReducedMotionPref();
@@ -211,7 +212,11 @@ export default function MessageList({
             </div>
           ) : null}
           {status === 'error' ? (
-            <EmptyState glyph="warning" title={t('chat:loadFailed', 'Could not load this room')} />
+            <EmptyState
+              glyph="warning"
+              title={t('chat:loadFailed', 'Could not load this room')}
+              action={onRetry ? <Button variant="secondary" size="sm" onClick={onRetry}>{t('chat:loadRetry', 'Try again')}</Button> : null}
+            />
           ) : null}
           {status === 'ready' && rows.length > 0 && onLoadOlder ? (
             hasMore ? (

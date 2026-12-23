@@ -195,6 +195,24 @@ def test_model_that_failed_to_load_is_skipped_for_a_while(roles_env, monkeypatch
     assert "skipped" in res["attempts"][0]["error"]
 
 
+def test_models_are_tried_again_when_the_whole_chain_is_cooling_down(roles_env, monkeypatch):
+    monkeypatch.setattr(ai_roles, "_load_failed_until", {})
+    down = [True]
+
+    class LM:
+        def generate(self, messages, params):
+            if down[0]:
+                raise ap.ProviderError("upstream command exited prematurely")
+            return "back"
+
+    chain = [("lm_studio", "a"), ("lm_studio", "b")]
+    with pytest.raises(ap.ProviderError):
+        ai_roles.generate_for_role("storyteller_el", MSGS, {}, chain=chain, builder=lambda n: LM())
+    down[0] = False
+    res = ai_roles.generate_for_role("storyteller_el", MSGS, {}, chain=chain, builder=lambda n: LM())
+    assert res["model"] == "a" and list(ai_roles._load_failed_until) == [("lm_studio", "b")]
+
+
 def test_openai_reasoning_effort_only_for_reasoning_models(http):
     ok = {"choices": [{"message": {"content": "Hi"}, "finish_reason": "stop"}]}
     fake = http(FakeResp(200, ok), FakeResp(200, ok))

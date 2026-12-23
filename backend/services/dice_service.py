@@ -208,7 +208,11 @@ class DiceService:
         attacker_success = attacker_roll['successes']
         defender_success = defender_roll['successes']
         
-        if attacker_roll['is_botch']:
+        if attacker_roll['is_botch'] and defender_roll['is_botch']:
+            winner = 'tie'
+            margin = 0
+            message = "Both sides botched! Nobody wins."
+        elif attacker_roll['is_botch']:
             winner = 'defender'
             margin = defender_success
             message = "Attacker botched! Defender wins automatically!"

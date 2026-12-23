@@ -432,7 +432,9 @@ def test_the_real_catalog_when_installed():
 
 
 def test_a_known_id_under_an_invented_name_is_unknown():
-    assert codes(check(meta(), {"id": "background:resources", "name": "Totally Different", "dots": 1})) == ["adv_unknown"]
+    # (and a second row of that id, which the sheet already has)
+    out = codes(check(meta(), {"id": "background:resources", "name": "Totally Different", "dots": 1}))
+    assert "adv_unknown" in out and set(out) <= {"adv_unknown", "adv_repeat"}
     # the entry's own name, or its name with a note, is fine
     assert codes(check(meta(), {"id": "background:allies", "name": "Allies (dock workers)", "dots": 1, "note": "dock workers"})) == []
     assert codes(check(meta(), {"id": "merit:bond-resistance", "name": "Blood Bond Resistance", "dots": 1})) == []
@@ -497,3 +499,42 @@ def test_thin_blood_alchemist_opens_a_thin_blood_alchemy_loresheet():
     assert codes(validate_spend(m, adv(kirin), cat, {}, skills())) == []
     m["thin_blood_merits"] = ["Day Drinker"]
     assert codes(validate_spend(m, adv(kirin), cat, {}, skills())) == ["loresheet_restricted"]
+
+
+def test_two_new_rows_of_a_take_once_merit_in_one_spend_are_a_repeat():
+    out = check(rich(), {"name": "Bond Resistance (a)", "dots": 1}, {"name": "Bond Resistance (b)", "dots": 1})
+    assert [p for p in out["problems"] if p["code"] == "adv_repeat"] == [
+        {"code": "adv_repeat", "params": {"name": "Bond Resistance", "max": 1}}
+    ]
+    # raising the row the sheet has is not taking it again
+    m = rich()
+    m["advantages"].append({"name": "Bond Resistance", "dots": 1, "kind": "merit"})
+    assert "adv_repeat" not in codes(check(m, {"name": "Bond Resistance", "dots": 1}))
+
+
+def test_a_spend_cannot_bring_in_an_excluded_pair():
+    catalog = {
+        **CATALOG,
+        "advantages": CATALOG["advantages"] + [
+            {"id": "merit:penitence", "name": "Penitence", "kind": "merit", "dots": {"min": 1, "max": 1}},
+            {"id": "flaw:groveling-worm", "name": "Groveling Worm", "kind": "flaw",
+             "dots": {"min": 1, "max": 1}, "excludes": ["merit:penitence"]},
+        ],
+    }
+    m = rich()
+    m["flaws"] = [{"name": "Groveling Worm", "dots": 1, "kind": "flaw"}]
+    payload = {"kind": "saved_advantage", "items": [{"name": "Penitence", "dots": 1, "kind": "merit"}]}
+    assert "adv_excluded" in codes(validate_spend(m, payload, catalog, None))
+    # a pair the sheet already had is not this spend's problem
+    m["advantages"].append({"name": "Penitence", "dots": 1, "kind": "merit"})
+    payload["items"] = [{"name": "Bond Resistance", "dots": 1, "kind": "merit"}]
+    assert "adv_excluded" not in codes(validate_spend(m, payload, catalog, None))
+
+
+def test_the_saved_count_reads_the_sheet_as_the_creation_check_does():
+    m = {"advantages": [{"name": "Resources", "dots": "3", "kind": "background"},
+                        {"name": "Haven", "dots": 2.0, "kind": "background"},
+                        {"name": "Allies", "dots": "2", "kind": "background"}]}
+    assert saved_at_creation(m, {}, None)["advantage_dots"] == 0
+    skills = {"specialties": [{"skill": "athletics", "name": "Parkour", "source": "saved"}]}
+    assert saved_at_creation({}, skills, None)["specialty"] == 0

@@ -195,13 +195,14 @@ export function deriveClassicGhoul(sheet) {
 
 /**
  * Problems with the forge's sheet by section ({} when it is fine). `domitor`: the Classic vampire
- * (a GET /api/characters/ row).
+ * (a GET /api/characters/ row). A section's messages are joined with '\n', one per line, so
+ * translateSheetErrors can put each in the active language.
  */
 export function validateClassicGhoulSheet(sheet, domitor) {
   const S = CLASSIC_GHOUL_SECTION_IDS;
   const err = {};
   const add = (id, msg) => {
-    err[id] = err[id] ? `${err[id]} ${msg}` : msg;
+    err[id] = err[id] ? `${err[id]}\n${msg}` : msg;
   };
   if (!domitor) add(S.identity, "Choose the ghoul's domitor.");
   if (!String(sheet.name || '').trim()) add(S.identity, 'Character name is required.');
@@ -280,7 +281,7 @@ export function classicGhoulServerErrors(problems) {
     else if (/^attributes/.test(text)) id = S.attributes;
     else if (/^skills/.test(text)) id = S.abilities;
     else if (/^merits_flaws/.test(text)) id = S.story;
-    err[id] = err[id] ? `${err[id]} ${msg}` : msg;
+    err[id] = err[id] ? `${err[id]}\n${msg}` : msg;
   });
   return err;
 }

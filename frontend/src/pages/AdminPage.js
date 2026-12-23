@@ -1,7 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { Badge, Button, Checkbox, EmptyState, Input, Modal, Panel, Select, Tabs, Textarea, useToast } from '../design';
 import { api } from '../utils/api';
+import { authErrorText } from '../app/http';
 import EditionBadge from '../components/EditionBadge';
 import { editionLabel } from '../rules/rulesEdition';
 import { t } from '../i18n';
@@ -153,6 +154,8 @@ function AdminPage({ token, user, displayTimezone = null, onAdminOpenCampaign = 
   const [aiSectionLoading, setAiSectionLoading] = useState(false);
   const [aiModelSelect, setAiModelSelect] = useState('');
   const [masterPromptDraft, setMasterPromptDraft] = useState('');
+  // What the server last sent: a field that differs from it holds an unsaved edit and is kept on reload.
+  const aiLoadedRef = useRef({ model: '', prompt: '' });
   const [aiSaveLoading, setAiSaveLoading] = useState(false);
 
   // The effects below call loaders (fetchUsers, reloadChronicles, loadAiSection, …) and showError,
@@ -326,8 +329,12 @@ function AdminPage({ token, user, displayTimezone = null, onAdminOpenCampaign = 
       const d = await r.json().catch(() => null);
       if (r.ok && d) {
         setAiSettings(d);
-        setAiModelSelect(d.lm_studio_model || '');
-        setMasterPromptDraft(d.ai_master_system_prompt || '');
+        const before = aiLoadedRef.current;
+        const model = d.lm_studio_model || '';
+        const prompt = d.ai_master_system_prompt || '';
+        setAiModelSelect((cur) => (cur === before.model ? model : cur));
+        setMasterPromptDraft((cur) => (cur === before.prompt ? prompt : cur));
+        aiLoadedRef.current = { model, prompt };
       } else {
         setAiSettings(null);
         showError((d && d.error) || t('admin:error.loadAiSettings', 'Could not load AI settings'));
@@ -733,10 +740,10 @@ function AdminPage({ token, user, displayTimezone = null, onAdminOpenCampaign = 
         fetchUsers();
       } else {
         const data = await response.json();
-        setError(data.error || t('admin:error.updateUser', 'Failed to update user'));
+        showError(authErrorText(data, t('admin:error.updateUser', 'Failed to update user')));
       }
     } catch {
-      setError(t('admin:error.connection', 'Connection error'));
+      showError(t('admin:error.connection', 'Connection error'));
     } finally {
       setLoading(false);
     }
@@ -756,10 +763,10 @@ function AdminPage({ token, user, displayTimezone = null, onAdminOpenCampaign = 
         setShowPasswordModal(false);
       } else {
         const data = await response.json();
-        setError(data.error || t('admin:error.resetPassword', 'Failed to reset password'));
+        showError(authErrorText(data, t('admin:error.resetPassword', 'Failed to reset password')));
       }
     } catch {
-      setError(t('admin:error.connection', 'Connection error'));
+      showError(t('admin:error.connection', 'Connection error'));
     } finally {
       setLoading(false);
     }
@@ -791,10 +798,10 @@ function AdminPage({ token, user, displayTimezone = null, onAdminOpenCampaign = 
         fetchModerationLog();
       } else {
         const data = await response.json();
-        setError(data.error || t('admin:error.banUser', 'Failed to ban user'));
+        showError(data.error || t('admin:error.banUser', 'Failed to ban user'));
       }
     } catch {
-      setError(t('admin:error.connection', 'Connection error'));
+      showError(t('admin:error.connection', 'Connection error'));
     } finally {
       setLoading(false);
     }
@@ -851,9 +858,12 @@ function AdminPage({ token, user, displayTimezone = null, onAdminOpenCampaign = 
         setUserToUnban(null);
         fetchUsers();
         fetchModerationLog();
+      } else {
+        const data = await response.json().catch(() => ({}));
+        showError(data.error || t('admin:error.unbanUser', 'Failed to unban user'));
       }
     } catch {
-      setError(t('admin:error.unbanUser', 'Failed to unban user'));
+      showError(t('admin:error.unbanUser', 'Failed to unban user'));
     }
   };
 
@@ -866,7 +876,8 @@ function AdminPage({ token, user, displayTimezone = null, onAdminOpenCampaign = 
   };
 
   const approveDowntime = async (row) => {
-    const note = window.prompt(t('admin:downtime.approvePrompt', 'Optional note to the player:'), '') || '';
+    const note = window.prompt(t('admin:downtime.approvePrompt', 'Optional note to the player:'), '');
+    if (note === null) return; // Cancel
     const r = await api.resolveDowntimeRequest(token, row.id, {
       status: 'approved',
       admin_reason: note.trim() || undefined,
@@ -882,7 +893,8 @@ function AdminPage({ token, user, displayTimezone = null, onAdminOpenCampaign = 
 
   const rejectDowntime = async (row) => {
     const reason = window.prompt(t('admin:downtime.rejectPrompt', 'Rejection reason (required):'), '');
-    if (!reason || !reason.trim()) {
+    if (reason === null) return; // Cancel
+    if (!reason.trim()) {
       showError(t('admin:downtime.reasonRequired', 'Reason is required to reject.'));
       return;
     }
@@ -909,6 +921,7 @@ function AdminPage({ token, user, displayTimezone = null, onAdminOpenCampaign = 
       const d = await r.json().catch(() => ({}));
       if (r.ok) {
         showSuccess(t('admin:ai.settings.saved', 'AI settings saved.'));
+        aiLoadedRef.current = { model: aiModelSelect, prompt: masterPromptDraft };
         await loadAiSection();
       } else {
         showError(d.error || t('admin:error.saveFailed', 'Save failed'));
@@ -1201,6 +1214,8 @@ function AdminPage({ token, user, displayTimezone = null, onAdminOpenCampaign = 
                       <Badge tone="danger" icon="lock-chain">
                         {u.ban_type === 'permanent' ? t('admin:users.status.permaBan', 'Permanent ban') : t('admin:users.status.tempBan', 'Temporary ban')}
                       </Badge>
+                    ) : u.is_active === false ? (
+                      <Badge tone="neutral">{t('admin:users.status.disabled', 'Disabled')}</Badge>
                     ) : (
                       <Badge tone="ok" icon="check">{t('admin:users.status.active', 'Active')}</Badge>
                     )}
@@ -1226,7 +1241,7 @@ function AdminPage({ token, user, displayTimezone = null, onAdminOpenCampaign = 
                               {t('admin:common.delete', 'Delete')}
                             </Button>
                           )}
-                          {u.is_banned ? (
+                          {u.username === 'ic_history_archive' ? null : u.is_banned || u.is_active === false ? (
                             <Button size="sm" icon="check" onClick={() => handleUnbanUser(u.id)}>{t('admin:users.action.unban', 'Unban')}</Button>
                           ) : (
                             <Button size="sm" variant="danger" onClick={() => { setSelectedUser(u); setBanType('temporary'); setShowBanModal(true); }}>

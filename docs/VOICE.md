@@ -60,7 +60,7 @@ Stored: `characters.gender` and `npcs.gender` (`ensure_characters_gender_column`
 - **Marker and replay.** A line sent by voice has a 14-px mic after the speaker's name (and at the start of later rows of the same speaker), with a spoken name ("Sent by voice" / "Dictated on the phone"); everyone sees it. A recorded line has a one-line chip under it: play/pause, time, and a separate seek bar. One `<audio playsinline>` per room, so one clip plays at a time; Ogg/Opus where the browser plays it, the AAC copy (made on first request) on iOS.
 - **Microphone blocked**: the mic button becomes `mic-off`; tapping it says to allow the microphone in the phone's Settings.
 - **Chronicle settings → Voice**: longest recording (30 s to 3 min) and whether players may use phone dictation.
-- **Kept** for the chronicle's lifetime; deleted with the message, and all of a chronicle's clips with the chronicle. A recording that was transcribed but never sent is removed after 24 hours (0.20).
+- **Kept** for the chronicle's lifetime; deleted with the message, and all of a chronicle's clips with the chronicle. A recording that was transcribed but never sent, or whose upload timed out, is removed after 24 hours (0.20).
 
 ### Speaking API
 
@@ -77,7 +77,7 @@ Not tried on real phones yet (step 0.5): iOS home-screen mic access, which forma
 
 ## Language override (0.19)
 
-- **Hear in** (Profile → Voice → "Read and hear messages in": As written / English / Ελληνικά; default as written, each player opts in). Lines in the other language are translated **ahead of time**: right after a message is saved, the server checks which languages the chronicle's members hear in (their settings, cached 60 s) and queues a translation job on one background worker. Nothing is translated inside an audio request.
+- **Hear in** (Profile → Voice → "Read and hear messages in": As written / English / Ελληνικά; default as written, each player opts in). Lines in the other language are translated **ahead of time**: right after a message is saved, the server checks which languages the chronicle's members hear in (their settings, cached 60 s) and queues a translation job on one background worker. Nothing is translated inside an audio request. A long message goes to the translator in pieces of up to 700 characters (cut at paragraph or sentence ends) and is stored only when every piece worked; over 16,000 characters it stays as written.
 - **On screen** (typed lines too): the body shows your language; the other text sits under it as a 13-px italic caption (`--sr-text-2`, two lines with "more") with an **EL** / **EN** text chip, and a 44-px **Show original** button (`--sr-arcane-300`) swaps body and caption for that row (not saved). A line that is still being translated shows as written and swaps when its translation arrives (the room asks every 3 s while some are pending).
 - **Listening**: server voices speak the translation in the voice of that language; while it is not ready the server answers `waiting_translation` and the app asks again (6 times, 1.5 s apart), then reads the original. Phone voices read the translation if it is there by the time the line's turn comes, else the original.
 - **Write in** (Profile → Voice → "Voice messages are sent in": The language I speak / English / Ελληνικά): speak Greek and send English, or the other way round. The recorder's text step shows both: your words (editable) and the line that will be sent, labelled "English (sent)" (editable too; "Translate again" after you change your words). Phone dictation gets the same through `POST /api/voice/translate`. Your words are kept with the message: everyone, the Storyteller included, sees them as the caption with "Show original" ("Show your original" on your own lines), and when you hear in your language you hear your own words, not a translation back.
@@ -139,7 +139,7 @@ So: it does what it should on a split word in a clear sentence, it does not dama
 - **Message menu.** "Read this" and "Read from here" (this and every later readable message of the room, in order) in the … menu and on long-press. A long-press that selected text, or a finger that moves, does not open the menu. With Listen off they play and stop ("Stop reading" in the bar).
 - **Catch-up.** Turning Listen on asks "Read earlier messages?": Last 3 / Last 10 / From where I stopped / None. The choice is kept in `localStorage` (`sr_voice_catchup`) and shown first next time; "From where I stopped" reads the readable messages after the last one finished in that room (`sr_voice_last_read:<campaign>:<room>`).
 - **NPC voices.** NPC lines in rooms are characters marked as NPCs; they speak with their sheet's gender like any character. The `npcs` table (with `gender` since 0.17) has no lines in rooms (`npc_messages` is AI context) and no editing screen.
-- **Delete all recordings.** Chronicle settings → Voice → "Delete all recordings" (creator or admin, with a confirm): `DELETE /api/campaigns/<id>/voice-clips` deletes every clip row and file of the chronicle and clears `messages.clip_id`; the text and the mic mark stay. Answers `{deleted}`.
+- **Delete all recordings.** Chronicle settings → Voice → "Delete all recordings" (creator or admin, with a confirm): `DELETE /api/campaigns/<id>/voice-clips` deletes every clip row and file of the chronicle and clears `messages.clip_id`; the text and the mic mark stay. Answers `{deleted, pending}`: `pending` is how many files could not be deleted because the speech service was away. Those (also after a deleted message or chronicle) keep a bare row that nobody can play, and the daily clean-up retries them.
 - **Roll-line captions.** Storyteller lines with roll chips get the caption and "Show original" like other lines; the translator gets the text with the tags replaced by their labels, and the chips always come from the original.
 
 ## Cloud voices (0.23)
@@ -189,7 +189,7 @@ Before speaking, text is cleaned: markdown removed, links dropped, and for Greek
 | `POST /tts` | JSON `{text, lang, voice?, gender?, accent?, role?, cloud?}` (`cloud: {tier, model}` for Gemini, 0.23) → a job. If the line is already cached the job comes back `done` at once |
 | `GET /tts/<job>` | job status: `queued` (with `position`), `running`, `done` (with `key`), `failed` (with `error`) |
 | `GET /audio/<key>?fmt=ogg\|m4a` | the spoken line, Ogg/Opus or an AAC copy for phones that cannot play Opus |
-| `POST /stt` | multipart `file` + `lang` (`el` or `en`) → a job; the clip is checked and transcoded before it is queued |
+| `POST /stt` | multipart `file` + `lang` (`el` or `en`), optional `clip` (the id to keep it under, 32 hex characters) → a job; the clip is checked and transcoded before it is queued |
 | `GET /stt/<job>` | job status; `done` has `text`, `duration` and `clip` |
 | `DELETE /audio/<key>` | removes a spoken line (the backend calls it when the last message using it is deleted) |
 | `GET /clips/<clip>?fmt=ogg\|m4a` | the stored clip (the AAC copy is made on first request) |
@@ -242,7 +242,7 @@ Measured on six real clips from the test chronicle (Whisper's saved text as the 
 
 ### Settings (`.env`)
 
-`SPEECH_SECRET`, `SPEECH_PORT` (5055), `GEMINI_API_KEY` and `GEMINI_API_KEY_PAID` (cloud voices, empty = off), `VOICE_GEMINI_TIMEOUT_S` (20), `VOICE_STT_VRAM_MB` (2150), `VOICE_STT_IDLE_SECONDS` (600), `VOICE_TTS_CACHE_GB` (5), `VOICE_TINYASR_BIN` (`sr-tinyasr`), `VOICE_TINYASR_DIR` (`VOICE_MODELS_DIR/tinyasr`), `VOICE_STT_ENGINE` (`auto`, used when the backend sends none). Backend: `VOICE_CLIPS_MAX_GB` (20). Others with defaults in `speech/app/config.py`: text limit 5,000 characters, clip limits, bitrates (clips 16k, TTS 24k), queue sizes.
+`SPEECH_SECRET`, `SPEECH_PORT` (5055), `GEMINI_API_KEY` and `GEMINI_API_KEY_PAID` (cloud voices, empty = off), `VOICE_GEMINI_TIMEOUT_S` (20), `VOICE_STT_MODEL` (`large-v3-turbo`), `VOICE_STT_VRAM_MB` (2150), `VOICE_STT_IDLE_SECONDS` (600), `VOICE_TTS_CACHE_GB` (5), `VOICE_TINYASR_BIN` (`sr-tinyasr`), `VOICE_TINYASR_DIR` (`VOICE_MODELS_DIR/tinyasr`), `VOICE_STT_ENGINE` (`auto`, used when the backend sends none). Backend: `VOICE_CLIPS_MAX_GB` (20), `VOICE_TRANSCRIPT_CHECK` (1, `0` = off), `TRANSCRIPT_CHECK_MODEL` (`llama-krikri-8b-instruct`). Others with defaults in `speech/app/config.py`: text limit 5,000 characters, clip limits, bitrates (clips 16k, TTS 24k), queue sizes.
 
 ### Tests
 

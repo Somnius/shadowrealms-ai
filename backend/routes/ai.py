@@ -8,6 +8,7 @@ from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity
 import logging
 import json
+import time
 from datetime import datetime
 from typing import Optional, Tuple
 
@@ -34,6 +35,12 @@ from services.rules_edition import (
 from services.character_prompt import format_character_for_prompt
 from services import dice_pools
 from services.assistant_grants import grant_assistant_reply
+from services.location_access import (
+    closed_location_error_response,
+    location_is_open,
+    user_can_bypass_closed_location,
+)
+from services.message_actions import hidden_dice_sql_filter
 from services.request_validation import RequestValidationError, chat_text, strict_int
 
 # Longest player message /api/ai/chat accepts (characters).
@@ -60,13 +67,31 @@ logger = logging.getLogger(__name__)
 
 bp = Blueprint('ai', __name__)
 
+
+def _is_site_admin(user_id: int) -> bool:
+    db = get_db()
+    try:
+        cursor = db.cursor()
+        cursor.execute("SELECT role FROM users WHERE id = %s", (user_id,))
+        row = cursor.fetchone()
+    finally:
+        db.close()
+    return ((row or {}).get('role') or '').strip().lower() == 'admin'
+
+
 @bp.route('/health', methods=['GET'])
+@jwt_required()
 def check_ai_health():
     """
     Check health of all AI services (LM Studio, Ollama, ChromaDB)
     Quality over Speed - Verify services before operations
+
+    Site admins only: the answer holds internal service addresses and model names, and every
+    call makes outgoing checks.
     """
     try:
+        if not _is_site_admin(int(get_jwt_identity())):
+            return jsonify({'error': 'Admin access required'}), 403
         health_check = get_health_check_service()
         results = health_check.check_all_services()
         
@@ -107,6 +132,8 @@ def get_llm_status():
         
         if not current_user:
             return jsonify({'error': 'User not found'}), 404
+        if (current_user['role'] or '').strip().lower() != 'admin':
+            return jsonify({'error': 'Admin access required'}), 403
         
         # Get LLM service status
         llm_service = get_llm_service()
@@ -140,8 +167,10 @@ def test_llm_provider():
         
         if not current_user:
             return jsonify({'error': 'User not found'}), 404
+        if (current_user['role'] or '').strip().lower() != 'admin':
+            return jsonify({'error': 'Admin access required'}), 403
         
-        data = request.get_json()
+        data = request.get_json(silent=True) or {}
         provider_name = data.get('provider', 'lm_studio')
         
         # Test the provider
@@ -156,56 +185,6 @@ def test_llm_provider():
     except Exception as e:
         logger.error(f"Error testing LLM provider: {e}")
         return jsonify({'error': 'Failed to test LLM provider'}), 500
-    finally:
-        if 'db' in locals():
-            db.close()
-
-@bp.route('/status', methods=['GET'])
-@jwt_required()
-def get_ai_status():
-    """Get AI service status and GPU monitoring information"""
-    try:
-        current_user_id = int(get_jwt_identity())
-        
-        db = get_db()
-        cursor = db.cursor()
-        
-        # Get current user role
-        cursor.execute("SELECT role FROM users WHERE id = %s", (current_user_id,))
-        current_user = cursor.fetchone()
-        
-        if not current_user:
-            return jsonify({'error': 'User not found'}), 404
-        
-        # Get GPU status summary
-        gpu_status = gpu_monitor_service.get_gpu_status_summary()
-        
-        # Get resource recommendations
-        recommendations = gpu_monitor_service.get_resource_recommendations()
-        
-        # Get AI response configuration
-        ai_config = gpu_monitor_service.get_ai_response_config()
-        
-        return jsonify({
-            'ai_status': {
-                'monitoring_active': gpu_status['monitoring_active'],
-                'performance_mode': gpu_status['performance_mode'],
-                'overall_health': gpu_status['overall_health'],
-                'gpu_count': gpu_status['gpu_count']
-            },
-            'system_resources': {
-                'cpu_usage': gpu_status.get('cpu_usage', 0),
-                'memory_usage': gpu_status.get('memory_usage', 0),
-                'gpu_details': gpu_status.get('gpu_details', [])
-            },
-            'ai_configuration': ai_config,
-            'recommendations': recommendations,
-            'timestamp': gpu_status.get('timestamp', 0)
-        }), 200
-        
-    except Exception as e:
-        logger.error(f"Error getting AI status: {e}")
-        return jsonify({'error': 'Failed to retrieve AI status'}), 500
     finally:
         if 'db' in locals():
             db.close()
@@ -274,19 +253,52 @@ def ai_chat():
         location_type = None
         if campaign_id and location_id:
             cursor.execute("""
-                SELECT type FROM locations
-                WHERE id = %s AND campaign_id = %s AND is_active = TRUE
+                SELECT l.type, l.is_open, l.closure_reason, c.game_system
+                FROM locations l
+                JOIN campaigns c ON c.id = l.campaign_id
+                WHERE l.id = %s AND l.campaign_id = %s AND l.is_active = TRUE
             """, (location_id, campaign_id))
             loc_row = cursor.fetchone()
-            if loc_row and loc_row['type']:
+            if not loc_row:
+                return jsonify({'error': 'Location not found in this campaign'}), 404
+            # A closed room's history, description and NPCs all go into the prompt.
+            if (not location_is_open(loc_row['is_open'])
+                    and not user_can_bypass_closed_location(cursor, current_user_id, campaign_id)):
+                return closed_location_error_response(loc_row['closure_reason'], loc_row['game_system'])
+            if loc_row['type']:
                 location_type = str(loc_row['type']).strip().lower()
+        elif location_id:
+            # No chronicle, no room: a bare room id would skip the checks above.
+            return jsonify({'error': 'campaign_id is required with location'}), 400
+
+        ooc_room = bool(campaign_id and location_id and location_type == 'ooc' and not assistant_direct)
+        if campaign_id and not ooc_room:
+            # The Storyteller answers the player's character: not while its play is suspended.
+            from services.play_suspension import suspension_for
+            from services.playing_character import (
+                effective_playing_character_id,
+                is_campaign_storyteller_or_staff,
+            )
+
+            if not is_campaign_storyteller_or_staff(cursor, current_user_id, campaign_id):
+                held = suspension_for(
+                    cursor,
+                    effective_playing_character_id(cursor, current_user_id, campaign_id),
+                    current_user_id,
+                )
+                if held:
+                    return jsonify(held), 403
+
+        # Nothing below uses this connection; don't hold its transaction open while the model writes.
+        db.close()
+        db = None
 
         performance_mode = gpu_monitor_service.get_performance_mode()
         ai_config = gpu_monitor_service.get_ai_response_config()
         is_limited = gpu_monitor_service.is_resource_limited()
 
         # OOC rooms: do not run in-character storyteller; only moderate when content is IC-relevant
-        if campaign_id and location_id and location_type == 'ooc' and not assistant_direct:
+        if ooc_room:
             ooc_text = generate_ooc_room_response(
                 message, campaign_id, location_id, current_user_id
             )
@@ -592,11 +604,17 @@ def _ai_slash_command_impl():
                     return jsonify({'error': 'Campaign not found or access denied'}), 404
                 if verb == 'context' or for_members:
                     cursor.execute("""
-                        SELECT id FROM locations
-                        WHERE id = %s AND campaign_id = %s AND is_active = TRUE
+                        SELECT l.is_open, l.closure_reason, c.game_system
+                        FROM locations l
+                        JOIN campaigns c ON c.id = l.campaign_id
+                        WHERE l.id = %s AND l.campaign_id = %s AND l.is_active = TRUE
                     """, (location_id, campaign_id))
-                    if not cursor.fetchone():
+                    loc_row = cursor.fetchone()
+                    if not loc_row:
                         return jsonify({'error': 'Location not found in this campaign'}), 404
+                    if (not location_is_open(loc_row['is_open'])
+                            and not user_can_bypass_closed_location(cursor, current_user_id, campaign_id)):
+                        return closed_location_error_response(loc_row['closure_reason'], loc_row['game_system'])
             finally:
                 cursor.close()
                 db.close()
@@ -653,6 +671,10 @@ def ai_world_building():
         
         if not all([world_type, description, campaign_id]):
             return jsonify({'error': 'Type, description, and campaign ID are required'}), 400
+
+        # Nothing below uses this connection; don't hold its transaction open while the model writes.
+        db.close()
+        db = None
         
         # Get current performance mode
         performance_mode = gpu_monitor_service.get_performance_mode()
@@ -695,12 +717,14 @@ def get_ai_memory(campaign_id):
         db = get_db()
         cursor = db.cursor()
         
-        # Verify campaign access
+        # The rows carry no room, so they cover closed rooms too: only the chronicle's
+        # creator and site admins, not every member.
         cursor.execute("""
-            SELECT c.*, u.role as user_role
+            SELECT c.id
             FROM campaigns c
             JOIN users u ON u.id = %s
             WHERE c.id = %s AND c.is_active = TRUE
+              AND (c.created_by = u.id OR LOWER(TRIM(COALESCE(u.role, ''))) = 'admin')
         """, (current_user_id, campaign_id))
         
         campaign = cursor.fetchone()
@@ -804,6 +828,7 @@ def _storyteller_reply(mode: str, message: str, campaign_id: int, location_id: i
     from services.rag_service import embed_query
 
     cfg = STORYTELLER_MODES[mode]
+    started_at = time.monotonic()
     try:
         llm_service = get_llm_service()
         budget = sp.prompt_budget(storyteller_context_tokens(), cfg['llm']['max_tokens'])
@@ -882,7 +907,8 @@ def _storyteller_reply(mode: str, message: str, campaign_id: int, location_id: i
             'campaign_id': campaign_id,
             'rules_edition': rules_edition,
             'game_system': game_system,
-            'query_embedding': query_embedding,
+            'query_embedding': query_embedding,  # None: the embedder failed, it is not asked again
+            'started_at': started_at,  # STORYTELLER_TIME_BUDGET counts from here
             # Only for the reply-language fallback (users.ui_language). Not 'user_id': that
             # would switch on LLMService.store_interaction, which was never on for chat.
             'player_user_id': user_id,
@@ -1263,7 +1289,8 @@ def get_recent_messages(location_id: int, campaign_id: int, limit: int = 15) -> 
             JOIN users u ON m.user_id = u.id
             WHERE m.campaign_id = %s AND m.location_id = %s
               AND COALESCE(m.ai_message_kind, '') NOT LIKE 'dice_animation%%'
-            ORDER BY m.created_at DESC
+        """ + hidden_dice_sql_filter('m.ai_message_kind') + """
+            ORDER BY m.id DESC
             LIMIT %s
         """, (campaign_id, location_id, limit))
         
@@ -1313,6 +1340,38 @@ def get_recent_messages(location_id: int, campaign_id: int, limit: int = 15) -> 
 SEMANTIC_MIN_RELEVANCE = 0.5
 
 
+def _drop_unusable_memories(memories: list) -> list:
+    """
+    Remembered lines whose message is gone (deleted, cleaned) or is a hidden roll are left out:
+    the memory store is cleaned best effort and older installs embedded hidden rolls.
+    """
+    ids = set()
+    for m in memories:
+        try:
+            ids.add(int((m.get('metadata') or {}).get('message_id')))
+        except (TypeError, ValueError):
+            pass
+    if not ids:
+        return memories
+    db = get_db()
+    try:
+        cursor = db.cursor()
+        cursor.execute(
+            "SELECT m.id FROM messages m WHERE m.id = ANY(%s)" + hidden_dice_sql_filter('m.ai_message_kind'),
+            (list(ids),),
+        )
+        usable = {int(r['id']) for r in cursor.fetchall()}
+    finally:
+        db.close()
+
+    def keep(m):
+        try:
+            return int((m.get('metadata') or {}).get('message_id')) in usable
+        except (TypeError, ValueError):
+            return True  # not tied to a message row
+    return [m for m in memories if keep(m)]
+
+
 def get_semantic_message_history(query: str, campaign_id: int, location_id: int = None, limit: int = 5,
                                  exclude=None, query_embedding=None) -> dict:
     """Get semantically relevant messages from long-term memory (skipping texts in `exclude`;
@@ -1333,7 +1392,7 @@ def get_semantic_message_history(query: str, campaign_id: int, location_id: int 
         if exclude:
             relevant_messages = [m for m in relevant_messages
                                  if " ".join(str(m.get('content') or '').split()) not in exclude]
-        relevant_messages = relevant_messages[:limit]
+        relevant_messages = _drop_unusable_memories(relevant_messages)[:limit]
         
         if not relevant_messages:
             return {

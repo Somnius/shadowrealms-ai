@@ -57,7 +57,7 @@ export default function V5GhoulSheetView({ character, onOpenSheet }) {
   const disciplines = Array.isArray(wm.disciplines) ? wm.disciplines.filter((d) => d && d.name) : [];
   const advantages = Array.isArray(wm.advantages) ? wm.advantages.filter((a) => a && typeof a === 'object') : [];
   const flaws = Array.isArray(wm.flaws) ? wm.flaws.filter((a) => a && typeof a === 'object') : [];
-  const touchstones = Array.isArray(wm.touchstones) ? wm.touchstones : [];
+  const touchstones = Array.isArray(wm.touchstones) ? wm.touchstones.filter((ts) => ts && typeof ts === 'object') : [];
   const bonds = Array.isArray(g.bonds) ? g.bonds.filter((b) => b && typeof b === 'object') : [];
   // `vitae` is the key's earlier name
   const feeding = obj(g.feeding && typeof g.feeding === 'object' ? g.feeding : g.vitae);
@@ -205,7 +205,7 @@ export default function V5GhoulSheetView({ character, onOpenSheet }) {
         <ResponsiveSheetBlock sectionId="ghoul-view-convictions" title={<Term id="convictions" />} accent={ACCENT}>
           {touchstones.map((ts, i) => (
             <p key={i} style={{ margin: '0 0 6px', color: 'var(--sr-bone-100)' }}>
-              <strong style={{ color: 'var(--sr-arcane-300)' }}>{ts.conviction}</strong> — {ts.name}
+              <strong style={{ color: 'var(--sr-arcane-300)' }}>{String(ts.conviction ?? '')}</strong> — {String(ts.name ?? '')}
             </p>
           ))}
         </ResponsiveSheetBlock>

@@ -35,6 +35,7 @@
     "willpower": "Ξόδεψε Willpower (+1 αυτόματη επιτυχία που δεν ακυρώνεται)"
   },
   "hungerSource": "Χαρτί του χαρακτήρα ({{name}}): {{hunger}}",
+  "noHungerSource": "κανένα στις ρίψεις Willpower και Humanity",
   "history": {
     "open": "Ιστορικό ρίψεων",
     "failed": "Δεν ήταν δυνατή η φόρτωση του ιστορικού.",

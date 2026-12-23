@@ -7,6 +7,8 @@ Advanced text embedding and vector processing for RAG system
 import os
 import json
 import logging
+import contextlib
+import contextvars
 import requests
 from typing import Dict, Any, List, Optional
 from datetime import datetime
@@ -24,6 +26,20 @@ def configured_embedding_model() -> str:
 
 class EmbeddingError(Exception):
     pass
+
+
+# Per-call timeout (seconds) for code that must not wait as long as an import or a re-embed may.
+_timeout_override: contextvars.ContextVar = contextvars.ContextVar('embedding_timeout', default=None)
+
+
+@contextlib.contextmanager
+def embedding_timeout(seconds: float):
+    """Embedding requests made inside this block (same thread) time out after `seconds`."""
+    token = _timeout_override.set(seconds)
+    try:
+        yield
+    finally:
+        _timeout_override.reset(token)
 
 
 class EmbeddingService:
@@ -54,7 +70,7 @@ class EmbeddingService:
             try:
                 r = requests.post(f"{self.lm_studio_url}/v1/embeddings",
                                   json={"model": self.embedding_model, "input": batch},
-                                  headers=headers, timeout=self.timeout)
+                                  headers=headers, timeout=_timeout_override.get() or self.timeout)
             except requests.RequestException as e:
                 raise EmbeddingError(f"LM Studio embeddings unreachable: {e}") from e
             if r.status_code != 200:

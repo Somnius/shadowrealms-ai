@@ -13,7 +13,8 @@
  */
 import { t } from '../../i18n';
 
-export const ROLL_TAG_RE = /\[\[roll:\s*([^\]\n]+?)\s*\]\]/g;
+// parseRollTag trims the body: optional spaces around a lazy group made long runs of spaces very slow.
+export const ROLL_TAG_RE = /\[\[roll:([^[\]\n]+)\]\]/g;
 
 /** One canonical tag body → request, or null when it isn't one the backend resolved (no "N dice"). */
 export function parseRollTag(body) {
@@ -92,16 +93,25 @@ export function rollRequestText(req) {
 }
 
 /**
- * Roll dialog fields from a request: { pool, difficulty | v5Difficulty, hunger, specialty, reason }.
+ * V5 Willpower and Humanity rolls never take Hunger dice (core p. 205). The canonical label is
+ * always English. A request's "0 hunger" alone doesn't say so: the sheet may have been at 0.
+ */
+export function takesNoHunger(req) {
+  return req.edition === 'v5' && String(req.label || '').split('+').some((p) => /^(willpower|humanity)$/i.test(p.trim()));
+}
+
+/**
+ * Roll dialog fields from a request: { pool, difficulty | v5Difficulty, hunger, noHunger, specialty, reason }.
  * Specialty: V5 already counts its die in the pool; classic only ticks the checkbox (10s reroll).
  */
 export function rollPrefill(req) {
   const v5 = req.edition === 'v5';
   const reason = req.specialty ? `${req.label} (${req.specialty})` : req.label;
+  const noHunger = takesNoHunger(req);
   return {
     pool: String(Math.max(0, Number(req.pool) || 0)),
     ...(v5
-      ? { v5Difficulty: req.difficulty != null ? Number(req.difficulty) : null, hunger: Number(req.hunger) || 0 }
+      ? { v5Difficulty: req.difficulty != null ? Number(req.difficulty) : null, hunger: noHunger ? 0 : Number(req.hunger) || 0, ...(noHunger ? { noHunger: true } : {}) }
       : { difficulty: req.difficulty != null ? Number(req.difficulty) : 6, specialty: !!req.specialty }),
     reason,
   };

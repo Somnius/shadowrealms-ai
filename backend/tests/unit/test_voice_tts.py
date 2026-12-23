@@ -66,7 +66,7 @@ CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, role TEXT);
 CREATE TABLE campaigns (id INTEGER PRIMARY KEY, created_by INTEGER);
 CREATE TABLE campaign_players (campaign_id INTEGER, user_id INTEGER);
 CREATE TABLE locations (id INTEGER PRIMARY KEY, campaign_id INTEGER, is_open INTEGER DEFAULT 1,
-    closure_reason TEXT);
+    closure_reason TEXT, is_active INTEGER DEFAULT 1);
 CREATE TABLE characters (id INTEGER PRIMARY KEY, name TEXT, user_id INTEGER);
 CREATE TABLE messages (id INTEGER PRIMARY KEY, campaign_id INTEGER, location_id INTEGER,
     user_id INTEGER, character_id INTEGER, message_type TEXT DEFAULT 'ic', content TEXT,
@@ -75,7 +75,7 @@ INSERT INTO users VALUES (1, 'admin', 'admin'), (2, 'st', 'player'), (3, 'pl', '
     (4, 'out', 'player'), (5, 'pl2', 'player');
 INSERT INTO campaigns VALUES (10, 2);
 INSERT INTO campaign_players VALUES (10, 3), (10, 5);
-INSERT INTO locations VALUES (100, 10, 1, NULL), (101, 10, 0, 'closed');
+INSERT INTO locations (id, campaign_id, is_open, closure_reason) VALUES (100, 10, 1, NULL), (101, 10, 0, 'closed');
 INSERT INTO characters VALUES (7, 'Mira', 3);
 INSERT INTO messages (id, campaign_id, location_id, user_id, character_id, content) VALUES
     (1, 10, 100, 3, 7, 'Good evening'), (2, 10, 101, 2, NULL, 'In the closed room');
@@ -93,8 +93,15 @@ def api(monkeypatch):
     from flask import Flask
     from flask_jwt_extended import JWTManager, create_access_token
 
-    from routes import voice
+    from routes import messages, voice
     from services import speech_client
+    from services.chat_images import image_ref_sql
+
+    # the picture links use PostgreSQL's regex operator and md5(); SQLite gets the plain columns
+    plain = messages._MESSAGE_SELECT
+    for kind, id_col, url_col in (("user", "u.id", "u.player_avatar_url"), ("character", "c.id", "c.portrait_url")):
+        plain = plain.replace(image_ref_sql(kind, id_col, url_col), url_col)
+    monkeypatch.setattr(messages, "_MESSAGE_SELECT", plain)
 
     raw = sqlite3.connect(":memory:", check_same_thread=False)
     raw.executescript(SCHEMA)
@@ -224,3 +231,34 @@ def test_gone_override_falls_back_to_gender_voice(api, monkeypatch):
     assert r.status_code == 200
     sent = [b for m, p, b in api.speech["calls"] if p == "/tts"]
     assert sent[-2]["voice"] == "en_GB-gone-medium" and "voice" not in sent[-1] and sent[-1]["gender"] == "male"
+
+
+def test_hostile_text_is_cleaned_in_linear_time():
+    """Text made to trip the patterns (long runs of spaces, brackets, dots) must not hold a worker."""
+    import time
+
+    from services import voice_tts as v
+
+    n = 200_000
+    texts = ["[[roll:" + " " * n + "x", "[[roll:" * (n // 7), "[" * n, "![" * (n // 2), "[](" * (n // 3),
+             "." * n, "for **" * (n // 6) + "x"]
+    start = time.monotonic()
+    for text in texts:
+        v.strip_roll_tags(text)
+        v.roll_requests(text)
+        v.roll_reason(text)
+        for kind in ("ooc", "dice", "storyteller"):
+            parts = v.spoken_parts({"content": text, "role": "user", "username": "a"}, kind)
+            assert sum(len(p["text"]) for p in parts) <= v.SPOKEN_MAX + 300
+    assert time.monotonic() - start < 2.0
+
+
+def test_roll_tags_and_links_read_as_before():
+    from services import voice_tts as v
+
+    assert v.strip_roll_tags("Go. [[roll:  Wits + Awareness | 5 dice  ]] now") == "Go. **Wits + Awareness** now"
+    assert v.strip_roll_tags("a [[roll: nothing resolved]] b") == "a  b"
+    assert v.roll_requests("[[roll: Brawl | 3 dice | difficulty 6]]")[0]["difficulty"] == 6
+    assert v.plain_text("see [the map](http://x/y) and ![pic](http://x/z.png) here") == "see the map and here"
+    assert v.split_chunks("Wait... What?! Yes.") == ["Wait... What?! Yes."]
+    assert v.roll_reason("Mira rolls (V5) for **Brawl (Willpower reroll)**") == ("Brawl", True)

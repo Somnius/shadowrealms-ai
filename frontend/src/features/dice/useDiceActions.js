@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react';
 import { buildDiceMarker } from '../../dice/diceMarker';
 import { editionOf, V5 } from '../../rules/rulesEdition';
 import { makeAnimationId } from '../chat/sendFlow';
+import { errorText } from '../../app/http';
 import { t } from '../../i18n';
 
 /** Storyteller (oWoD) pool: `5`, `4+3`, `7-1`: digits with +/- between. Throws with a message. */
@@ -105,7 +106,7 @@ export function useDiceActions({
   );
 
   /**
-   * form: { pool, difficulty, v5Difficulty, hunger, specialty, willpower, hidden, reason }
+   * form: { pool, difficulty, v5Difficulty, hunger, noHunger, specialty, willpower, hidden, reason }
    * Returns true when the roll was posted.
    */
   const roll = useCallback(
@@ -138,18 +139,18 @@ export function useDiceActions({
           method: 'POST',
           body: {
             pool_size: pool,
-            ...(v5 ? { difficulty: d, hunger: form.hunger } : { difficulty: d, specialty: !!form.specialty, willpower: !!form.willpower }),
+            ...(v5 ? { difficulty: d, hunger: form.hunger, ...(form.noHunger ? { no_hunger: true } : {}) } : { difficulty: d, specialty: !!form.specialty, willpower: !!form.willpower }),
             speak_as: speakAs,
             ...(asChar ? { character_id: character.id } : {}),
             // No reason typed: leave it out and the server labels the roll (in English, the same for
             // every reader), instead of saving it in this player's interface language.
-            ...(String(form.reason || '').trim() ? { action_description: String(form.reason).trim() } : {}),
+            ...(String(form.reason || '').trim() ? { action_description: String(form.reason).trim().slice(0, 200) } : {}),
             location_id: location.id,
             hidden: !!form.hidden,
           },
         });
         if (!r.ok) {
-          err(r.data.error || t('dice:error.rollFailed', 'Roll failed.'));
+          err(errorText(r.data, t('dice:error.rollFailed', 'Roll failed.')));
           return false;
         }
         const result = r.data.roll_result || {};
@@ -198,7 +199,7 @@ export function useDiceActions({
           body: { indices, location_id: last.locationId, hidden: !!last.hidden, speak_as: last.speakAs },
         });
         if (!r.ok) {
-          err(r.data.error || t('dice:error.rerollFailed', 'Reroll failed.'));
+          err(errorText(r.data, t('dice:error.rerollFailed', 'Reroll failed.')));
           if (r.status === 409) setLastV5Roll(null);
           return;
         }
@@ -242,7 +243,7 @@ export function useDiceActions({
           body: { location_id: location.id, speak_as: speakAs, ...(asChar ? { character_id: character.id } : { hunger }) },
         });
         if (!r.ok) {
-          err(r.data.error || t('dice:error.rouseFailed', 'Rouse check failed.'));
+          err(errorText(r.data, t('dice:error.rouseFailed', 'Rouse check failed.')));
           return null;
         }
         const d = r.data;

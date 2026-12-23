@@ -72,6 +72,7 @@ const PATTERNS = [
   [/^(.+): add exactly (\d+) dots on top of the free dot in each attribute \(added (\d+)\)\.$/, (m) => t('wizard:validation.attrPool', '{{label}}: add exactly {{n}} dots on top of the free dot in each attribute (added {{added}}).', { label: m[1], n: m[2], added: m[3] })],
   [/^Each ability must be between 0 and 5 \((.+)\)\.$/, (m) => t('wizard:validation.abilityRange', 'Each ability must be between 0 and 5 ({{key}}).', { key: m[1] })],
   [/^Each ability \(including custom rows\) must be between 0 and 5\.$/, () => t('wizard:validation.abilityRangeCustom', 'Each ability (including custom rows) must be between 0 and 5.')],
+  [/^Name each custom ability that has dots\.$/, () => t('wizard:validation.abilityCustomName', 'Name each custom ability that has dots.')],
   [/^No ability above (\d+) before freebie points \((.+)\)\.$/, (m) => t('wizard:validation.abilityMax', 'No ability above {{max}} before freebie points ({{label}}).', { max: m[1], label: m[2] })],
   [/^(.+) must use all (\d+) dots, no ability above (\d+) \(currently (\d+)\)\.$/, (m) => t('wizard:validation.abilityPool', '{{label}} must use all {{n}} dots, no ability above {{max}} (currently {{current}}).', { label: m[1], n: m[2], max: m[3], current: m[4] })],
   [/^Each virtue must be between 1 and 5\.$/, () => t('wizard:validation.virtueRange', 'Each virtue must be between 1 and 5.')],
@@ -97,9 +98,13 @@ const PATTERNS = [
   [/^(.+) can be taken only once\.$/, (m) => t('wizard:validation.v5AdvOnce', '{{name}} can be taken only once.', { name: m[1] })],
   [/^(.+) can be taken at most (\d+) times\.$/, (m) => t('wizard:validation.v5AdvMaxTimes', '{{name}} can be taken at most {{n}} times.', { name: m[1], n: m[2] })],
   [/^(.+) needs (.+) at (\d+) dots or more\.$/, (m) => t('wizard:validation.v5AdvRequires', '{{name}} needs {{other}} at {{n}} dots or more.', { name: m[1], other: m[2], n: m[3] })],
+  [/^(.+) needs (.+) on the sheet\.$/, (m) => t('wizard:validation.v5AdvRequiresAny', '{{name}} needs {{other}} on the sheet.', { name: m[1], other: m[2] })],
   [/^Pick at least one level of (.+)\.$/, (m) => t('wizard:validation.v5LoreLevel', 'Pick at least one level of {{name}}.', { name: m[1] })],
   [/^(.+) and (.+) can't be taken together\.$/, (m) => t('wizard:validation.v5AdvExcludes', "{{a}} and {{b}} can't be taken together.", { a: m[1], b: m[2] })],
   [/^(.+) is only for ancillae or older\.$/, (m) => t('wizard:validation.v5AdvAncilla', '{{name}} is only for ancillae or older.', { name: m[1] })],
+  // V5 powers and rituals (validateV5Powers); after the ancillae pattern, which this one would also match
+  [/^(.+) is only for (.+)\.$/, (m) => t('wizard:problem.power_clan', '{{power}} is only for {{clans}}.', { power: m[1], clans: m[2] })],
+  [/^The (.+) ritual needs the (.+) power\.$/, (m) => t('wizard:problem.ritual_prereq', 'The {{ritual}} ritual needs the {{needs}} power.', { ritual: m[1], needs: m[2].replace(/ or /g, ` ${t('wizard:v5.grantOr', 'or')} `) })],
   [/^(.+): choose which (.+)\.$/, (m) => t('wizard:validation.v5GrantGroup', '{{type}}: choose which {{what}}.', { type: m[1], what: m[2] })],
   // V5 chronicle creation settings (settingsErrors)
   [/^The Storyteller doesn't allow the (.+) predator type in this chronicle\.$/, (m) => t('wizard:validation.v5SettingsPredator', "The Storyteller doesn't allow the {{type}} predator type in this chronicle.", { type: m[1] })],
@@ -408,11 +413,11 @@ export function translateSheetError(msg) {
   return msg;
 }
 
-/** Same, for every value of a { sectionId: message } map. */
+/** Same, for every value of a { sectionId: message } map; a value with several messages has one per line. */
 export function translateSheetErrors(map) {
   const out = {};
   Object.entries(map || {}).forEach(([k, v]) => {
-    out[k] = translateSheetError(v);
+    out[k] = typeof v === 'string' && v.includes('\n') ? v.split('\n').map(translateSheetError).join(' ') : translateSheetError(v);
   });
   return out;
 }

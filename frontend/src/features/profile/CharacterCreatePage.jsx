@@ -69,6 +69,7 @@ function GhoulCreate({ domitorId }) {
       characters={characters}
       chronicles={chronicles}
       domitorId={domitorId}
+      user={user}
       onCancel={() => navigate('/profile/characters')}
       onDone={() => navigate('/profile/characters')}
       showError={(msg) => toast({ tone: 'danger', title: String(msg) })}
@@ -80,7 +81,7 @@ function GhoulCreate({ domitorId }) {
 /** Phase 1 character creation wizard inside the shell, with a short prep guide; ?ghoul_of=<id> forges a ghoul. */
 export default function CharacterCreatePage() {
   const navigate = useNavigate();
-  const { token, refreshUser } = useAuth();
+  const { token, user, refreshUser } = useAuth();
   const { chronicles, reload } = useChronicles();
   const { toast } = useToast();
   const [params] = useSearchParams();
@@ -114,6 +115,7 @@ export default function CharacterCreatePage() {
           <CharacterCreationWizard
             token={token}
             campaigns={chronicles}
+            user={user}
             initialCampaignId={chronicleId}
             onCancel={() => navigate(chronicleId ? `/c/${chronicleId}` : '/profile/characters')}
             onDone={async (body, campaignId) => {

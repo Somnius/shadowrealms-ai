@@ -7,6 +7,9 @@
  * Links: only http:, https: and mailto: are clickable; anything else (javascript:, data:, …) stays text.
  */
 
+// A stored line longer than this is shown as plain text: the block patterns are slow on some long input.
+const MAX_MARKDOWN_CHARS = 40000;
+
 const SAFE_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
 
 export function safeHref(raw) {
@@ -31,7 +34,7 @@ const INLINE_RE = new RegExp(
     '(~~(?=\\S)([\\s\\S]+?)~~)', // 4,5 strike
     '(\\*(?=[^\\s*])([^*\\n]+?)\\*)', // 6,7 italic *
     '(?:(^|[\\s(])_(?=\\S)([^_\\n]+?)_(?=$|[\\s.,;:!?)]))', // 8 prefix, 9 italic _ (no lookbehind: old Safari)
-    '(\\[([^\\]\\n]+)\\]\\(([^)\\s]+)\\))', // 10,11,12 link
+    '(\\[([^\\]\\n]{1,300})\\]\\(([^)\\s]{1,2000})\\))', // 10,11,12 link (bounded: unclosed ones would be quadratic)
     "(https?:\\/\\/[^\\s<>()]+[^\\s<>().,;:!?'\"])", // 13 bare url
   ].join('|'),
   'g'
@@ -107,7 +110,7 @@ export function parseBlocks(text) {
     };
     for (const line of lines) {
       const quote = /^>\s?(.*)$/.exec(line);
-      const item = /^\s*[-*]\s+(.+)$/.exec(line);
+      const item = /^\s*[-*]\s+(\S.*)$/.exec(line);
       const type = quote ? 'quote' : item ? 'list' : 'para';
       const content = quote ? quote[1] : item ? item[1] : line;
       if (!cur || cur.type !== type) {
@@ -138,6 +141,8 @@ export function parseBlocks(text) {
 }
 
 export function renderMarkdown(text) {
+  const src = String(text == null ? '' : text);
+  if (src.length > MAX_MARKDOWN_CHARS) return [<p key="b0" className="sr-md-p" style={{ whiteSpace: 'pre-wrap' }}>{src}</p>];
   return parseBlocks(text).map((b, i) => {
     const key = `b${i}`;
     if (b.type === 'code') {

@@ -93,6 +93,66 @@ def effective_playing_character_id(
     return None
 
 
+def keep_playing_character(cursor: Any, campaign_id: int, user_id: int) -> None:
+    """Call before a membership row is deleted: remembers its playing character (or that it had
+    none), so leaving and coming back is no way around the Storyteller's approval of a switch."""
+    from database import ensure_campaign_former_players_table
+
+    ensure_campaign_former_players_table(cursor)
+    cursor.execute(
+        """
+        INSERT INTO campaign_former_players (campaign_id, user_id, character_id)
+        SELECT campaign_id, user_id, active_character_id FROM campaign_players
+        WHERE campaign_id = %s AND user_id = %s
+        ON CONFLICT (campaign_id, user_id) DO UPDATE SET character_id = excluded.character_id
+        """,
+        (campaign_id, user_id),
+    )
+
+
+def restore_playing_character(cursor: Any, campaign_id: int, user_id: int) -> None:
+    """Call after a membership row was added: gives a returning member the playing character
+    they left with. An inactive one comes back too, as if they had never left."""
+    from database import ensure_campaign_former_players_table
+
+    ensure_campaign_former_players_table(cursor)
+    cursor.execute(
+        "SELECT character_id FROM campaign_former_players WHERE campaign_id = %s AND user_id = %s",
+        (campaign_id, user_id),
+    )
+    left = cursor.fetchone()
+    if left:
+        character_id = left["character_id"]
+        cursor.execute(
+            "DELETE FROM campaign_former_players WHERE campaign_id = %s AND user_id = %s",
+            (campaign_id, user_id),
+        )
+    else:
+        # Left before the table existed: the character they last posted with.
+        cursor.execute(
+            f"""
+            SELECT m.character_id FROM messages m
+            JOIN characters ch ON ch.id = m.character_id
+            WHERE m.campaign_id = %s AND m.user_id = %s
+              AND ch.user_id = %s AND ch.campaign_id = %s
+              AND {_is_active_char_sql("ch")}
+            ORDER BY m.id DESC LIMIT 1
+            """,
+            (campaign_id, user_id, user_id, campaign_id),
+        )
+        character_id = (cursor.fetchone() or {}).get("character_id")
+    if character_id is None:
+        return
+    cursor.execute(
+        """
+        UPDATE campaign_players SET active_character_id = %s
+        WHERE campaign_id = %s AND user_id = %s
+          AND EXISTS (SELECT 1 FROM characters WHERE id = %s AND user_id = %s AND campaign_id = %s)
+        """,
+        (character_id, campaign_id, user_id, character_id, user_id, campaign_id),
+    )
+
+
 def is_site_staff_role(role: Optional[str]) -> bool:
     return role in ("admin", "helper")
 

@@ -29,6 +29,9 @@ if os.environ.get('FLASK_DEBUG', 'false').lower() == 'true':
 def create_app(config_class=Config):
     """Application factory pattern for Flask"""
     app = Flask(__name__)
+    # NaN / Infinity in a request body are refused like malformed JSON (services/strict_json.py)
+    from services.strict_json import StrictJSONProvider
+    app.json = StrictJSONProvider(app)
     app.config.from_object(config_class)
     config_class.validate_secrets()
 
@@ -42,6 +45,9 @@ def create_app(config_class=Config):
         init_db()
         from database import migrate_db
         migrate_db()
+        # A reply cut off by the last stop must not leave "the Storyteller is writing" up.
+        from services import ai_busy
+        ai_busy.reset()
 
     # Under gunicorn --preload the app is built in the master before forking; threads must not
     # be started there (gunicorn.conf.py starts them in the first worker instead).
@@ -130,11 +136,12 @@ def create_app(config_class=Config):
     def get_readme():
         """Serve README.md file"""
         try:
-            # Docker mounts it beside main.py (/app/README.md); in a checkout it is one level up.
+            # In a checkout the project README is one level up (backend/README.md is the developer
+            # notes); Docker mounts it beside main.py (/app/README.md) and has none in /.
             here = os.path.dirname(os.path.abspath(__file__))
-            readme_path = os.path.join(here, 'README.md')
+            readme_path = os.path.join(os.path.dirname(here), 'README.md')
             if not os.path.isfile(readme_path):
-                readme_path = os.path.join(os.path.dirname(here), 'README.md')
+                readme_path = os.path.join(here, 'README.md')
             with open(readme_path, 'r', encoding='utf-8') as f:
                 content = f.read()
             return content, 200, {'Content-Type': 'text/plain; charset=utf-8'}

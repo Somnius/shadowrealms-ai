@@ -170,8 +170,6 @@ export function spendProblemText(p) {
       return t('sheet:spend.problem.savedShort', 'Needs {{need}} saved Advantage dots; {{have}} are saved.', v);
     case 'over_cap':
       return t('sheet:spend.problem.overCap', 'This chronicle saves at most {{cap}} Advantage dots (this spend uses {{total}}).', v);
-    case 'adv_repeat':
-      return t('sheet:spend.problem.repeat', 'The sheet already has {{name}} as often as it can be taken.', v);
     case 'adv_requires':
       return t('sheet:spend.problem.requires', '{{name}} needs {{requires}}: the Storyteller checks that.', v);
     case 'book_not_allowed':
@@ -187,7 +185,7 @@ export function spendProblemText(p) {
     case 'specialty_duplicate':
       return t('sheet:spend.problem.duplicate', '{{skill}} already has the {{name}} specialty.', { ...v, skill: skillLabel(v.skill) });
     default:
-      // adv_dots_range, adv_unknown, adv_restricted, loresheet_levels, loresheet_restricted,
+      // adv_dots_range, adv_repeat, adv_unknown, adv_restricted, loresheet_levels, loresheet_restricted,
       // custom_row, caitiff_status: the creation check's codes, in the forge's words
       return translateProblem(p);
   }

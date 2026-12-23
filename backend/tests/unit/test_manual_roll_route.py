@@ -18,7 +18,9 @@ CREATE TABLE campaigns (
 );
 CREATE TABLE campaign_players (campaign_id INTEGER, user_id INTEGER, active_character_id INTEGER);
 CREATE TABLE characters (
-    id INTEGER PRIMARY KEY, name TEXT, user_id INTEGER, campaign_id INTEGER, wod_meta TEXT DEFAULT '{}'
+    id INTEGER PRIMARY KEY, name TEXT, user_id INTEGER, campaign_id INTEGER, wod_meta TEXT DEFAULT '{}',
+    is_active INTEGER DEFAULT 1, play_suspended INTEGER DEFAULT 0, play_suspension_reason_code TEXT,
+    play_suspension_message TEXT
 );
 CREATE TABLE dice_rolls (
     id INTEGER PRIMARY KEY AUTOINCREMENT, campaign_id INTEGER NOT NULL, location_id INTEGER,
@@ -110,7 +112,11 @@ def api(monkeypatch):
         return c.post(f"/api/campaigns/{campaign_id}/roll", json=body,
                       headers={"Authorization": f"Bearer {tokens[uid]}"})
 
+    def post(url, uid, body):
+        return c.post(url, json=body, headers={"Authorization": f"Bearer {tokens[uid]}"})
+
     call.raw = raw
+    call.post = post
     return call
 
 
@@ -139,6 +145,29 @@ def test_v5_roll_uses_sheet_hunger_and_can_reroll(api):
     assert api.raw.execute("SELECT difficulty FROM dice_rolls").fetchone()[0] == 1
 
 
+def test_v5_no_hunger_roll_has_no_hunger_dice_and_says_so(api):
+    """A Willpower / Humanity roll: no Hunger dice, a plain note instead of the override warning."""
+    r = api(11, 3, {"pool_size": 4, "character_id": 101, "hunger": 0, "no_hunger": True})
+    assert r.status_code == 200, r.get_json()
+    body = r.get_json()
+    res = body["roll_result"]
+    assert res["hunger"] == 0 and res["hunger_dice"] == [] and len(res["normal_dice"]) == 4
+    assert res["no_hunger"] is True and res["sheet_hunger"] == 2
+    assert "hunger_override" not in res
+    assert "No Hunger dice" in body["chat_message"] and "Hunger override" not in body["chat_message"]
+    mods = json.loads(api.raw.execute("SELECT modifiers FROM dice_rolls").fetchone()[0])
+    assert mods["no_hunger"] is True and "hunger_override" not in mods
+
+
+def test_v5_no_hunger_flag_does_not_hide_a_typed_hunger(api):
+    r = api(11, 3, {"pool_size": 4, "character_id": 101, "hunger": 4, "no_hunger": True})
+    assert r.status_code == 200, r.get_json()
+    body = r.get_json()
+    assert body["roll_result"]["hunger"] == 4 and body["roll_result"]["hunger_override"] == 4
+    assert "Hunger override: 4 (sheet 2)" in body["chat_message"]
+    assert api(11, 3, {"pool_size": 4, "no_hunger": "yes"}).status_code == 400
+
+
 @pytest.mark.parametrize("cid,uid,body,status,msg", [
     (10, 4, {"pool_size": 3}, 403, "Campaign not found or access denied"),
     (10, 3, {}, 400, "pool_size must be at least 1 (or send pool_expression)"),
@@ -164,3 +193,93 @@ def test_refusal_rolls_the_connection_back(api, monkeypatch):
     monkeypatch.setattr(Conn, "rollback", lambda self: calls.append("rollback"))
     r = api(10, 3, {"pool_size": 3, "difficulty": 1})
     assert r.status_code == 400 and calls == ["rollback"]
+
+
+@pytest.fixture
+def room(api, monkeypatch):
+    """The V5 table with a room; posting is recorded instead of written to a messages table."""
+    from routes import dice
+    from services import dice_rolls
+
+    posts = []
+
+    def post_roll(cursor, **kw):
+        posts.append(kw)
+        return [len(posts)]
+
+    for mod in (dice, dice_rolls):
+        monkeypatch.setattr(mod, "check_room", lambda *a: None)
+        monkeypatch.setattr(mod, "post_roll", post_roll)
+    monkeypatch.setattr(dice, "fetch_messages", lambda cursor, ids: [])
+    api.raw.execute("ALTER TABLE characters ADD COLUMN attributes TEXT DEFAULT '{}'")
+    api.raw.execute("ALTER TABLE characters ADD COLUMN updated_at TEXT")
+    api.raw.execute("UPDATE characters SET attributes = '{\"composure\": 2, \"resolve\": 2}'")
+    api.raw.execute("INSERT INTO locations (id, campaign_id) VALUES (5, 11), (6, 11)")
+    api.posts = posts
+    return api
+
+
+def _reroll(api, uid, roll_id, **body):
+    return api.post(f"/api/campaigns/11/roll/{roll_id}/reroll", uid, {"indices": [0], **body})
+
+
+def test_only_a_roll_the_room_saw_is_rerolled_into_it(room):
+    unseen = room(11, 3, {"pool_size": 6, "character_id": 101, "hunger": 0}).get_json()["roll_id"]
+    assert _reroll(room, 3, unseen, location_id=5).status_code == 400
+    assert room.posts == []
+    seen = room(11, 3, {"pool_size": 6, "character_id": 101, "hunger": 0, "location_id": 5}).get_json()["roll_id"]
+    assert _reroll(room, 3, seen, location_id=6).status_code == 400
+    assert _reroll(room, 3, seen, location_id=5, hidden=True).status_code == 403
+    r = _reroll(room, 3, seen, location_id=5)
+    assert r.status_code == 200 and r.get_json()["willpower_spent"] is True
+
+
+def test_hidden_rolls_are_for_the_storyteller_and_staff(room):
+    body = {"pool_size": 3, "location_id": 5, "hidden": True}
+    assert room(11, 3, {**body, "character_id": 101}).status_code == 403
+    assert room.posts == []
+    assert room(11, 2, {**body, "speak_as": "player"}).status_code == 200
+    assert room.posts[0]["hidden"] is True
+
+
+def test_a_roll_in_the_characters_voice_is_the_characters_roll(room):
+    r = room(11, 3, {"pool_size": 6, "location_id": 5, "speak_as": "character"})
+    assert r.status_code == 200, r.get_json()
+    assert r.get_json()["roll_result"]["hunger"] == 2
+    assert room.raw.execute("SELECT character_id FROM dice_rolls").fetchone()[0] == 101
+    r = room.post("/api/campaigns/11/rouse", 3, {"location_id": 5, "speak_as": "character"})
+    assert r.status_code == 200 and r.get_json()["character_id"] == 101 and r.get_json()["hunger_before"] == 2
+
+
+def test_an_inactive_character_does_not_roll(room):
+    room.raw.execute("UPDATE characters SET is_active = 0 WHERE id = 101")
+    assert room(11, 3, {"pool_size": 2, "character_id": 101, "location_id": 5}).status_code == 400
+    assert room.post("/api/campaigns/11/rouse", 3, {"character_id": 101, "location_id": 5}).status_code == 400
+    assert room.posts == []
+
+
+def test_a_roll_without_a_character_is_not_rerolled_in_the_characters_voice(room):
+    rid = room(11, 3, {"pool_size": 6, "location_id": 5, "speak_as": "player"}).get_json()["roll_id"]
+    assert _reroll(room, 3, rid, location_id=5, speak_as="character").status_code == 400
+    assert len(room.posts) == 1
+    r = _reroll(room, 3, rid, location_id=5)
+    assert r.status_code == 200 and r.get_json()["willpower_spent"] is False
+    assert room.posts[1]["speaker"] == ("player", None)
+
+
+def test_an_inactive_characters_roll_is_not_rerolled(room):
+    rid = room(11, 3, {"pool_size": 6, "character_id": 101, "hunger": 0, "location_id": 5}).get_json()["roll_id"]
+    room.raw.execute("UPDATE characters SET is_active = 0 WHERE id = 101")
+    meta = room.raw.execute("SELECT wod_meta FROM characters WHERE id = 101").fetchone()
+    assert _reroll(room, 3, rid, location_id=5).status_code == 400
+    assert _reroll(room, 3, rid).status_code == 400
+    assert len(room.posts) == 1
+    assert room.raw.execute("SELECT wod_meta FROM characters WHERE id = 101").fetchone() == meta
+
+
+def test_the_reason_is_capped(api):
+    assert api(11, 3, {"pool_size": 2, "action_description": "x" * 201}).status_code == 400
+    assert api(11, 3, {"pool_size": 2, "action_description": "x" * 200}).status_code == 200
+    r = api.post("/api/campaigns/11/roll/contested", 3,
+                 {"attacker_pool": 1, "defender_pool": 1, "action_description": "x" * 201})
+    assert r.status_code == 400

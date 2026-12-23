@@ -28,6 +28,7 @@ import {
   optionName,
   sharedNames,
 } from '../../../characterSheet/v5/rulesData';
+import { CREATION_OVERRIDE_REASON_MAX, hasCustomRow } from '../../../characterSheet/v5/creationSettings';
 import { t } from '../../../i18n';
 import { Term } from '../../../i18n/glossary';
 import { newAdvRow, newLoreRow } from './useV5ForgeState';
@@ -78,7 +79,7 @@ function GroupedOptions({ entries, takenIds, current }) {
 }
 
 /** One Background, Merit or Flaw row. `fixedIds`: the clan's and the predator type's entries. */
-function AdvRow({ row, index, rows, setRows, clan, settings, fixedIds, rules }) {
+function AdvRow({ row, index, rows, setRows, clan, settings, fixedIds, rules, canOverride }) {
   const label = t('wizard:v5.advRowLabel', '{{kind}} {{n}}', { kind: KIND_LABEL[row.kind](), n: index + 1 });
   const set = (patch) => setRows((prev) => prev.map((r) => (r.key === row.key ? { ...r, ...patch } : r)));
   const options = rules ? rules.options(row.kind, settings) : advantageOptions(clan, row.kind, settings);
@@ -114,7 +115,8 @@ function AdvRow({ row, index, rows, setRows, clan, settings, fixedIds, rules }) 
           <option value="">{t('wizard:v5.choose', 'Choose…')}</option>
           {stray ? <option value={stray.id}>{stray.name}</option> : null}
           <GroupedOptions entries={options} takenIds={taken} current={entry ? entry.id : row.id} />
-          <option value="custom">{t('wizard:v5.advCustom', 'Custom (Storyteller approval)…')}</option>
+          {/* the server takes a custom row only with the Storyteller's override; a row that is already one stays shown */}
+          {canOverride || custom ? <option value="custom">{t('wizard:v5.advCustom', 'Custom (Storyteller approval)…')}</option> : null}
         </select>
         {custom ? (
           <>
@@ -200,7 +202,9 @@ function AdvRow({ row, index, rows, setRows, clan, settings, fixedIds, rules }) 
       <CatalogNote entry={entry} />
       {custom ? (
         <p style={{ ...noteStyle, fontSize: '12px', margin: '4px 0 0' }}>
-          {t('wizard:v5.advCustomHint', 'Not in the catalog: your Storyteller has to approve it.')}
+          {canOverride
+            ? t('wizard:v5.advCustomHintSt', 'Not in the catalog: give your reason under "Storyteller override" below.')
+            : t('wizard:v5.advCustomHintPlayer', "Not in the catalog: only the chronicle's Storyteller can create a sheet with such a row. Pick a catalog entry instead.")}
         </p>
       ) : null}
     </div>
@@ -218,7 +222,7 @@ function AdvSection({ kind, title, children, rules }) {
       <div style={headingStyle}>{title}</div>
       {children}
       {rows.map((r, i) => (
-        <AdvRow key={r.key} row={r} index={i} rows={rows} setRows={f.setAdvRows} clan={f.clan} settings={f.settings} fixedIds={fixedIds} rules={rules} />
+        <AdvRow key={r.key} row={r} index={i} rows={rows} setRows={f.setAdvRows} clan={f.clan} settings={f.settings} fixedIds={fixedIds} rules={rules} canOverride={Boolean(f.canOverride)} />
       ))}
       <button type="button" onClick={() => f.setAdvRows((prev) => [...prev, newAdvRow(kind)])} style={addButtonStyle}>
         {t('wizard:v5.advAdd', '+ Add {{kind}}', { kind: KIND_LABEL[kind]() })}
@@ -444,6 +448,24 @@ export default function CatalogAdvantages({ rules = null }) {
             <ThinSelects kind="merit" />
             <ThinSelects kind="flaw" />
           </div>
+        </div>
+      ) : null}
+      {f.canOverride && hasCustomRow(f.sheet) ? (
+        <div data-override-reason>
+          <label htmlFor="v5-field-override-reason" style={{ ...labelStyle, marginTop: '16px' }}>
+            {t('wizard:v5.overrideReason', 'Storyteller override: why this sheet has a row outside the catalog')}
+          </label>
+          <textarea
+            id="v5-field-override-reason"
+            value={f.overrideReason || ''}
+            onChange={(e) => f.setOverrideReason(e.target.value)}
+            rows={2}
+            maxLength={CREATION_OVERRIDE_REASON_MAX}
+            style={{ ...inputStyle, resize: 'vertical' }}
+          />
+          <p style={{ ...noteStyle, fontSize: '12px', margin: '4px 0 0' }}>
+            {t('wizard:v5.overrideReasonHint', 'The sheet is saved as approved by you, with this reason on its record; the server skips its creation check for it.')}
+          </p>
         </div>
       ) : null}
       <label htmlFor="v5-field-merit-notes" style={{ ...labelStyle, marginTop: '16px' }}>

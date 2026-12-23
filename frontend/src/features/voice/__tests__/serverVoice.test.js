@@ -87,3 +87,40 @@ test('phone mode never calls the server', () => {
   expect(p.said).toEqual([1]);
   expect(api).not.toHaveBeenCalled();
 });
+
+test('server and phone voice both unusable: the line ends after one hand-over, no loop', async () => {
+  const { phoneEngine } = jest.requireActual('../phoneVoice');
+  const had = Object.getOwnPropertyDescriptor(window, 'speechSynthesis');
+  delete window.speechSynthesis; // a WebView without speech
+  const api = jest.fn(async () => ({ ok: false, status: 503, data: { error: 'queue_full' } }));
+  let server = null;
+  const p = phoneEngine(() => ({}), () => server);
+  const speak = jest.spyOn(p, 'speak');
+  const onFallback = jest.fn();
+  server = serverEngine({ api, getAudio: () => fakeAudio(), getSettings: () => ({}), fallback: p, onFallback });
+  const done = jest.fn();
+  server.speak({ id: 5, text: 'hi' }, done);
+  await new Promise((r) => setTimeout(r, 20));
+  if (had) Object.defineProperty(window, 'speechSynthesis', had);
+  expect(done).toHaveBeenCalledTimes(1);
+  expect(speak).toHaveBeenCalledTimes(1);
+  expect(onFallback).toHaveBeenCalledTimes(1);
+  expect(api).toHaveBeenCalledTimes(1);
+});
+
+test('audio the browser cannot decode is handed to the phone voice once', async () => {
+  const api = jest.fn(async () => ({ ok: true, data: { job_id: 'j', state: 'done', key: 'k', chunks: 1, text: 'hi' } }));
+  const el = fakeAudio();
+  el.play = function play() {
+    if (this.onerror) this.onerror(); // 'error' fires and play() rejects as well
+    return Promise.reject(new Error('decode'));
+  };
+  const said = [];
+  const p = { speak: jest.fn((item) => said.push(item.id)), cancel: jest.fn() };
+  const onFallback = jest.fn();
+  const e = serverEngine({ api, getAudio: () => el, getSettings: () => ({}), fallback: p, onFallback });
+  e.speak({ id: 1, text: 'hi' }, jest.fn());
+  await new Promise((r) => setTimeout(r, 20));
+  expect(said).toEqual([1]);
+  expect(onFallback).toHaveBeenCalledTimes(1);
+});

@@ -18,7 +18,8 @@ CREATE TABLE campaigns (
 CREATE TABLE campaign_players (campaign_id INTEGER, user_id INTEGER, active_character_id INTEGER);
 CREATE TABLE characters (
     id INTEGER PRIMARY KEY, name TEXT, user_id INTEGER, campaign_id INTEGER, wod_meta TEXT DEFAULT '{}',
-    play_suspended INTEGER DEFAULT 0, is_active INTEGER DEFAULT 1
+    play_suspended INTEGER DEFAULT 0, play_suspension_reason_code TEXT, play_suspension_message TEXT,
+    is_active INTEGER DEFAULT 1
 );
 CREATE TABLE character_moderation (
     id INTEGER PRIMARY KEY, character_id INTEGER, action TEXT, death_type TEXT,

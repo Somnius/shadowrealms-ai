@@ -184,3 +184,79 @@ def test_schedule_cap_refuses_when_full(monkeypatch):
     monkeypatch.setattr(tr, "_pending", {(i, "el") for i in range(5)})
     assert tr.schedule(999, ["el"], cap=5) is False
     assert not tr.is_pending(999, "el")
+
+
+def test_short_name_after_its_full_name_is_still_hidden():
+    for known, line in ((["Ελένη Παπαδοπούλου", "Ελένη"], "Η Ελένη Παπαδοπούλου μπαίνει στο Elysium. Η Ελένη χαμογελάει."),
+                        (["Lady Ash", "Ash"], "Lady Ash enters. I look at Ash."),
+                        (["Lady Ash", "Ash"], "I look at Ash. Lady Ash enters.")):
+        masked, table = tr.protect(line, tr.find_names(line, known))
+        assert known[1] not in masked and sorted(table) == sorted(known)
+        assert tr.restore(masked, table) == line
+
+
+def test_short_name_is_hidden_when_only_the_full_name_is_known():
+    line = "Jo Smith enters. I look at Jo."
+    masked, table = tr.protect(line, tr.find_names(line, ["Jo Smith"]))
+    assert masked == "⟦1⟧ enters. I look at ⟦2⟧." and table == ["Jo Smith", "Jo"]
+    assert tr.find_names("Lady Ash waits.", ["Lady Ash"]) == ["Lady Ash"]  # its parts are not listed
+
+
+def test_two_letter_first_names_are_known_but_not_everyday_words():
+    class Cur:
+        def execute(self, sql, params=()):
+            self.rows = {"characters": ["Jo Smith"], "npcs": ["Το Παιδί"], "locations": ["No Exit"]}[
+                sql.split(" FROM ")[1].split()[0]]
+
+        def fetchall(self):
+            return [{"name": n} for n in self.rows]
+
+    names = tr.chronicle_names(Cur(), 1)
+    assert "Jo" in names and "Exit" in names and "No" not in names and "Το" not in names
+    line = "Jo enters the room."  # opens the line, so only the known list gives it away
+    assert "Jo" not in tr.protect(line, tr.find_names(line, names))[0]
+
+
+def _echo(calls):
+    def gen(role, messages, params):
+        line = messages[-1]["content"][len('Line: """'):-3]
+        calls.append(line)
+        return {"text": line, "model": "krikri"}
+    return gen
+
+
+def test_long_message_is_translated_whole_in_pieces():
+    paras = [" ".join(f"Sentence {p}-{i} of the scene goes on." for i in range(40)) for p in range(3)]
+    text = "\n\n".join(paras)
+    assert len(text) > tr.MAX_CHARS
+    calls = []
+    out, model = tr.translate_long(text, "en", "el", _echo(calls))
+    assert out == text and model == "krikri"  # nothing cut, paragraph breaks kept
+    assert len(calls) > 3 and max(len(c) for c in calls) <= tr.PIECE_CHARS
+    calls = []
+    assert tr.translate_long("Short line.\nSecond line.", "en", "el", _echo(calls))[0] == "Short line.\nSecond line."
+    assert len(calls) == 1
+    assert [p for p, _ in tr.split_pieces("x" * 1500, 700)] == ["x" * 700, "x" * 700, "x" * 100]
+
+
+def test_long_message_with_a_failed_piece_stores_nothing(api):  # noqa: F811
+    _setup(api, hear="el")
+    api.raw.execute("UPDATE messages SET content = ? WHERE id = 1", ("A long quiet night passes. " * 120,))
+    api.raw.commit()
+    calls = []
+
+    def gen(role, messages, params):
+        calls.append(1)
+        if len(calls) == 3:
+            raise RuntimeError("model away")
+        return {"text": "Μια νύχτα.", "model": "krikri"}
+
+    assert tr.run_job(1, get_db=lambda: Conn(api.raw), generate=gen) == []
+    assert api.raw.execute("SELECT COUNT(*) FROM message_translations WHERE message_id = 1").fetchone()[0] == 0
+    with pytest.raises(ValueError):
+        tr.translate_long("word " * 4000, "en", "el", gen)
+
+
+def test_translate_refuses_what_it_would_have_to_cut():
+    with pytest.raises(ValueError):
+        tr.translate("a" * (tr.MAX_CHARS + 1), "en", "el", _echo([]))

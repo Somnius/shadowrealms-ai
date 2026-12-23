@@ -154,9 +154,13 @@ def test_staff_see_unassigned_others_do_not(api):
 
 
 def test_owner_can_update_portrait_of_unassigned(api):
-    r = api.call("PUT", "/api/characters/100", 3, {"portrait_url": "https://x/p.png"})
+    portrait = "data:image/png;base64,iVBORw0KGgo="
+    r = api.call("PUT", "/api/characters/100", 3, {"portrait_url": portrait})
     assert r.status_code == 200
-    assert r.get_json()["character"]["portrait_url"] == "https://x/p.png"
+    assert r.get_json()["character"]["portrait_url"] == portrait
+    # an address on another server would show that server every viewer's IP
+    r = api.call("PUT", "/api/characters/100", 3, {"portrait_url": "https://x/p.png"})
+    assert r.status_code == 400
 
 
 def test_downtime_needs_a_chronicle(api):

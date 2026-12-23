@@ -31,8 +31,19 @@ from database import (
 from services import character_death
 from services.moderation_audit import log_moderation_action, log_moderation_action_cursor, moderation_entry_kind
 from services.auth_security import check_password_policy, hash_password
+from services.account_bans import LIFT_BAN_SQL, temporary_ban_over
+from services.account_identity import (
+    ARCHIVE_EMAIL,
+    ARCHIVE_USERNAME,
+    AccountFieldError,
+    clean_email,
+    clean_username,
+    is_archive_account,
+    taken_by_another,
+)
 from routes.auth import _invites_locked, load_invites, save_invites
 from services.play_suspension import ALLOWED_REASON_CODES
+from services.playing_character import keep_playing_character, restore_playing_character
 from services.request_validation import RequestValidationError
 from services.auth_events_query import (
     build_auth_events_sql,
@@ -81,6 +92,13 @@ def get_all_users():
         
         ensure_users_allow_multi_campaign_play_column(cursor)
         ensure_users_self_switch_playing_character_column(cursor)
+        # A temporary ban that has run out is lifted here as well as at login, so the list
+        # never shows "Active" for an account that is still switched off.
+        cursor.execute(
+            LIFT_BAN_SQL + " WHERE ban_type = 'temporary' AND ban_until <= %s AND is_active = FALSE"
+            " AND NOT (username = %s AND LOWER(email) = %s)",  # the archive account stays off
+            (datetime.now(), ARCHIVE_USERNAME, ARCHIVE_EMAIL),
+        )
         db.commit()
         cursor.execute("""
             SELECT id, username, email, role, is_active, created_at, last_login,
@@ -120,7 +138,7 @@ def get_all_users():
                 if isinstance(ban_until, str):
                     ban_until = datetime.fromisoformat(ban_until)
                 
-                if datetime.now() > ban_until:
+                if temporary_ban_over('temporary', ban_until):
                     user_data['ban_type'] = None
                     user_data['is_banned'] = False
                 else:
@@ -156,16 +174,43 @@ def update_user(user_id):
         db = get_db()
         cursor = db.cursor()
         
+        cursor.execute("SELECT username, email FROM users WHERE id = %s", (user_id,))
+        target = cursor.fetchone()
+        if not target:
+            cursor.close()
+            db.close()
+            return jsonify({'error': 'User not found'}), 404
+        if is_archive_account(target['username'], target['email']):
+            cursor.close()
+            db.close()
+            return jsonify({'error': 'Cannot edit the system archive account'}), 400
+
         updates = []
         params = []
         
-        if 'username' in data:
-            updates.append("username = %s")
-            params.append(data['username'])
-        
-        if 'email' in data:
-            updates.append("email = %s")
-            params.append(data['email'])
+        # Registration's rules; a value that is not changing is left alone.
+        try:
+            if 'username' in data and data['username'] != target['username']:
+                username = clean_username(data['username'])
+                if taken_by_another(cursor, 'username', username, user_id):
+                    cursor.close()
+                    db.close()
+                    return jsonify({'error': 'Username already taken', 'code': 'USERNAME_TAKEN'}), 409
+                updates.append("username = %s")
+                params.append(username)
+
+            if 'email' in data and data['email'] != target['email']:
+                email = clean_email(data['email'])
+                if taken_by_another(cursor, 'email', email, user_id):
+                    cursor.close()
+                    db.close()
+                    return jsonify({'error': 'Email already taken', 'code': 'EMAIL_TAKEN'}), 409
+                updates.append("email = %s")
+                params.append(email)
+        except AccountFieldError as ve:
+            cursor.close()
+            db.close()
+            return jsonify({'error': ve.public_message, 'code': ve.code}), 400
         
         if 'role' in data and data['role'] in ['admin', 'player']:
             updates.append("role = %s")
@@ -190,6 +235,11 @@ def update_user(user_id):
             params.append(bool(data['restrict_self_join_new_chronicles']))
         
         if not updates:
+            cursor.close()
+            db.close()
+            if 'username' in data or 'email' in data:
+                # only unchanged name/email were sent
+                return jsonify({'message': 'User updated successfully'}), 200
             return jsonify({'error': 'No valid fields to update'}), 400
         
         params.append(user_id)
@@ -209,7 +259,8 @@ def update_user(user_id):
         return jsonify({'message': 'User updated successfully'}), 200
         
     except Exception as e:
-        logger.error(f"Error updating user: {e}")
+        # The database error text can quote the whole row, password hash included.
+        logger.error(f"Error updating user: {type(e).__name__}")
         return jsonify({'error': 'Failed to update user'}), 500
 
 @bp.route('/users/<int:user_id>/reset-password', methods=['POST'])
@@ -267,6 +318,8 @@ def ban_user(user_id):
         
         if ban_type not in ['temporary', 'permanent']:
             return jsonify({'error': 'Invalid ban type'}), 400
+        if user_id == admin_id:
+            return jsonify({'error': 'You cannot ban your own account'}), 400
         
         ban_until = None
         if ban_type == 'temporary':
@@ -283,11 +336,22 @@ def ban_user(user_id):
         db = get_db()
         cursor = db.cursor()
         
+        cursor.execute("SELECT username, email FROM users WHERE id = %s", (user_id,))
+        target = cursor.fetchone()
+        if target and is_archive_account(target['username'], target['email']):
+            cursor.close()
+            db.close()
+            return jsonify({'error': 'Cannot ban the system archive account'}), 400
+
         cursor.execute("""
             UPDATE users 
             SET ban_type = %s, ban_until = %s, ban_reason = %s, banned_by = %s, banned_at = %s, is_active = FALSE
             WHERE id = %s
         """, (ban_type, ban_until.isoformat() if ban_until else None, ban_reason, admin_id, datetime.now(), user_id))
+        if cursor.rowcount == 0:
+            cursor.close()
+            db.close()
+            return jsonify({'error': 'User not found'}), 404
         
         db.commit()
         
@@ -317,11 +381,12 @@ def unban_user(user_id):
         db = get_db()
         cursor = db.cursor()
         
-        cursor.execute("""
-            UPDATE users 
-            SET ban_type = NULL, ban_until = NULL, ban_reason = NULL, banned_by = NULL, banned_at = NULL, is_active = TRUE
-            WHERE id = %s
-        """, (user_id,))
+        # The archive account must stay switched off.
+        cursor.execute(LIFT_BAN_SQL + " WHERE id = %s AND username <> %s", (user_id, ARCHIVE_USERNAME))
+        if cursor.rowcount == 0:
+            cursor.close()
+            db.close()
+            return jsonify({'error': 'User not found'}), 404
         
         db.commit()
         
@@ -1321,7 +1386,10 @@ def admin_user_campaign_membership(user_id, campaign_id):
                     """,
                     (campaign_id, user_id, now),
                 )
+            if cursor.rowcount == 1:
+                restore_playing_character(cursor, campaign_id, user_id)
         else:
+            keep_playing_character(cursor, campaign_id, user_id)
             cursor.execute(
                 """
                 DELETE FROM campaign_players

@@ -233,6 +233,7 @@
     "status": {
       "permaBan": "Permanent ban",
       "tempBan": "Temporary ban",
+      "disabled": "Disabled",
       "active": "Active"
     },
     "action": {
@@ -476,6 +477,7 @@
       "login_failed": "Failed sign-in",
       "login_blocked": "Sign-in blocked (locked)",
       "login_disabled": "Sign-in refused (account disabled)",
+      "ban_expired": "Temporary ban ended",
       "lockout": "Locked out",
       "logout": "Signed out",
       "logout_all": "Signed out everywhere",

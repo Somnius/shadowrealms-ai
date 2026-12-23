@@ -115,7 +115,7 @@ Open it from the hourglass button above the room list, or from the Downtime card
 **Status:** Shipped  
 **Scope:** Admin panel (`/admin`), chronicle hall, chronicle settings
 
-- **Suspend character play**: Staff can set a hold with reason templates and a player-visible message; the player cannot play that PC or open its chronicle until cleared.
+- **Suspend character play**: Staff can set a hold with reason templates and a player-visible message; the player cannot play that PC (post or roll as it, get Storyteller replies, pick it as the playing character) or open its chronicle until cleared. The chronicle's Storyteller and site staff can still open the chronicle, and lines in the player's own voice still go through.
 - **Admin debug profile**: JSON aggregate of user, memberships, characters, downtime, and moderation slices.
 - **Campaign membership override**: Admins can add or remove `campaign_players` rows by user and campaign ID.
 - **All chronicles (v0.7.18+)**: Admin tab lists every campaign (`GET /api/admin/campaigns`) with creator metadata and opens any of them in the play view. Site **`admin`** may open any chronicle for support (messages, dice, read-state); not granted to helpers or players by default.
@@ -138,7 +138,7 @@ Open it from the hourglass button above the room list, or from the Downtime card
 
 **Full reference:** [CAMPAIGN_MEMBERSHIP_AND_PLAYING_CHARACTER.md](CAMPAIGN_MEMBERSHIP_AND_PLAYING_CHARACTER.md)
 
-- **Leave chronicle (`POST .../detach`)**: Removes `campaign_players` membership; does not delete characters. Sets `restrict_self_join_new_chronicles` on that user so **self-join to a new chronicle** requires a storyteller/staff add, or an existing sheet to **rejoin** the same campaign.
+- **Leave chronicle (`POST .../detach`)**: Removes `campaign_players` membership; does not delete characters. When the user leaves, or site staff remove them, sets `restrict_self_join_new_chronicles` on that user so **self-join to a new chronicle** requires a storyteller/staff add, or an existing sheet to **rejoin** the same campaign.
 - **Per-campaign playing character**: `campaign_players.active_character_id`; IC messages use `effective_playing_character_id()`. The old global `users.active_character_id` is legacy and not used by the v0.9 interface. Switching to another PC **in the same chronicle** requires storyteller or admin/helper approval.
 - **Storyteller tools**: the chronicle creator, a site admin or a helper can add a member by username and set a player's playing character on the chronicle settings page (`POST .../members`, `PUT .../players/<id>/playing-character`).
 

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import CharacterCreationWizard from '../CharacterCreationWizard';
 import CharacterSheetModal from '../CharacterSheetModal';
 import { setLanguage } from '../../i18n';
@@ -39,6 +39,29 @@ test('validation messages are translated by shape, unknown ones pass through', a
   expect(translateSheetError(msg)).not.toBe(msg);
   expect(translateSheetError('Pick two different Disciplines.')).toBe('Διάλεξε δύο διαφορετικά Disciplines.');
   expect(translateSheetError('Brand new message.')).toBe('Brand new message.');
+});
+
+test('V5 requirement and restriction messages are translated', async () => {
+  await act(() => setLanguage('el', { remember: false, save: false }));
+  expect(translateSheetError('Laboratory needs Haven on the sheet.')).toBe('Το Laboratory θέλει Haven στο χαρτί του χαρακτήρα.');
+  expect(translateSheetError('Koldunic Sorcery is only for Tzimisce.')).toBe('Το Koldunic Sorcery είναι μόνο για Tzimisce.');
+  expect(translateSheetError('The Test ritual needs the One or Two power.')).toBe('Το ritual Test θέλει τη δύναμη One ή Two.');
+  expect(translateSheetError('Archaic is only for ancillae or older.')).toContain('ancillae ή μεγαλύτερους');
+});
+
+test('the Classic forge refuses dots on Discipline and Background rows without a name', () => {
+  // jsdom has no scrollIntoView (the forge scrolls to the first section with an error)
+  Element.prototype.scrollIntoView = () => {};
+  render(<CharacterCreationWizard token="x" campaigns={classic} showError={() => {}} />);
+  const setDots = (input) => fireEvent.click(within(input.parentElement).getAllByRole('button')[1]);
+  const text = 'Name every Discipline and Background row that has dots.';
+  const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Create character' }));
+  submit();
+  expect(screen.queryByText(text, { exact: false })).toBeNull();
+  setDots(screen.getAllByPlaceholderText('Discipline name')[0]);
+  submit();
+  expect(screen.getAllByText(text, { exact: false }).length).toBeGreaterThan(0);
+  delete Element.prototype.scrollIntoView;
 });
 
 test('sheet modal renders in Greek', async () => {

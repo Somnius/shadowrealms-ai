@@ -35,22 +35,26 @@ UNMETERED_MS = 180_000  # a clip with no known length counts as the longest one
 
 
 def used_bytes(cursor):
-    """Rough disk use: 16 kbps Opus is 2 KB a second, plus room for an AAC copy (another ~2 KB/s)
-    for some phones. A clip whose length is not known yet counts as the longest allowed."""
+    """Rough disk use: 16 kbps Opus is 2 KB a second, plus the 48 kbps AAC copy made for phones
+    that need it (6 KB a second). A clip whose length is not known yet counts as the longest allowed."""
     ensure_voice_clips_table(cursor)
     cursor.execute(
         "SELECT COALESCE(SUM(COALESCE(duration_ms, %s)), 0) AS ms FROM voice_clips", (UNMETERED_MS,)
     )
     ms = (cursor.fetchone() or {}).get("ms") or 0
-    return int(ms) * 4
+    return int(ms) * 8
 
 
 def record(cursor, clip_id, campaign_id, location_id, user_id, lang, duration_ms=None):
+    from datetime import datetime, timezone
+
     ensure_voice_clips_table(cursor)
+    # created_at in UTC (the column default is the database's local time; the sweep and the admin
+    # count compare with UTC)
     cursor.execute(
-        "INSERT INTO voice_clips (clip_id, campaign_id, location_id, user_id, lang, duration_ms) "
-        "VALUES (%s, %s, %s, %s, %s, %s)",
-        (clip_id, campaign_id, location_id, user_id, lang, duration_ms),
+        "INSERT INTO voice_clips (clip_id, campaign_id, location_id, user_id, lang, duration_ms, created_at) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+        (clip_id, campaign_id, location_id, user_id, lang, duration_ms, _utc_str(datetime.now(timezone.utc))),
     )
 
 
@@ -133,10 +137,34 @@ def _drop_files(clip_ids):
             logger.warning("speech service down: clip %s left on disk", cid[:8])
             failed.append(cid)
             continue
-        if status >= 500:
+        if status not in (200, 404):  # a 401 too: the two services may hold different secrets
             logger.warning("speech could not delete clip %s (%s)", cid[:8], status)
             failed.append(cid)
     return failed
+
+
+RETRY_CREATED_AT = "2000-01-01 00:00:00"  # old enough for the next sweep to take it
+
+
+def keep_for_retry(cursor, clips, created_at=RETRY_CREATED_AT):
+    """A deleted clip whose file is still on disk ([(clip_id, campaign_id)]) gets a bare row back:
+    nobody's, unsent, no transcript, so nobody can play or send it and the daily sweep deletes
+    the file once the speech service answers."""
+    ensure_voice_clips_table(cursor)
+    for cid, campaign_id in clips:
+        cursor.execute("DELETE FROM voice_clips WHERE clip_id = %s", (cid,))
+        cursor.execute(
+            "INSERT INTO voice_clips (clip_id, campaign_id, user_id, created_at) VALUES (%s, %s, 0, %s)",
+            (cid, campaign_id, created_at),
+        )
+
+
+def keep_failed_upload(cursor, clip_id, campaign_id):
+    """The upload gave no answer, but the speech service may still be writing the file. The row is
+    dated now, so the sweep takes it a day later and not before the file is there."""
+    from datetime import datetime, timezone
+
+    keep_for_retry(cursor, [(clip_id, campaign_id)], _utc_str(datetime.now(timezone.utc)))
 
 
 def forget_message_clips(cursor, message_ids):
@@ -146,27 +174,29 @@ def forget_message_clips(cursor, message_ids):
         return []
     ensure_voice_clips_table(cursor)
     ph = ", ".join(["%s"] * len(ids))
-    cursor.execute(f"SELECT clip_id FROM voice_clips WHERE message_id IN ({ph})", tuple(ids))
-    gone = [r["clip_id"] for r in cursor.fetchall()]
+    cursor.execute(f"SELECT clip_id, campaign_id FROM voice_clips WHERE message_id IN ({ph})", tuple(ids))
+    owner = {r["clip_id"]: r["campaign_id"] for r in cursor.fetchall()}
+    gone = list(owner)
     cursor.execute(f"DELETE FROM voice_clips WHERE message_id IN ({ph})", tuple(ids))
-    _drop_files(gone)
+    keep_for_retry(cursor, [(c, owner[c]) for c in _drop_files(gone)])
     return gone
 
 
 def forget_campaign_clips(cursor, campaign_id):
-    """Delete every clip of a chronicle (sent or not)."""
+    """Delete the rows of every clip of a chronicle (sent or not). Returns the clip ids; the
+    caller deletes the files after its commit (drop_files), so a failed delete keeps them, and
+    gives the ids drop_files returns to keep_for_retry."""
     ensure_voice_clips_table(cursor)
     cursor.execute("SELECT clip_id FROM voice_clips WHERE campaign_id = %s", (campaign_id,))
     gone = [r["clip_id"] for r in cursor.fetchall()]
     cursor.execute("DELETE FROM voice_clips WHERE campaign_id = %s", (campaign_id,))
-    _drop_files(gone)
     return gone
 
 
 def forget_sent_clips(cursor, campaign_id):
     """Delete the rows of the chronicle's sent clips (attached to a message) and clear the
     messages' clip_id. Unsent drafts are left to the orphan sweep. Returns the clip ids; the caller
-    deletes the files after its commit (drop_files)."""
+    deletes the files after its commit (drop_files) and gives the ones that stayed to keep_for_retry."""
     ensure_voice_clips_table(cursor)
     cursor.execute(
         "SELECT clip_id FROM voice_clips WHERE campaign_id = %s AND message_id IS NOT NULL", (campaign_id,)
@@ -232,7 +262,8 @@ def minutes_today(cursor, now=None):
     ensure_voice_clips_table(cursor)
     cursor.execute(
         "SELECT c.user_id, u.username, COUNT(*) AS n, COALESCE(SUM(c.duration_ms), 0) AS ms "
-        "FROM voice_clips c LEFT JOIN users u ON u.id = c.user_id WHERE c.created_at >= %s "
+        "FROM voice_clips c LEFT JOIN users u ON u.id = c.user_id "
+        "WHERE c.created_at >= %s AND c.user_id <> 0 "
         "GROUP BY c.user_id, u.username ORDER BY ms DESC",
         (_utc_str(now.replace(hour=0, minute=0, second=0, microsecond=0)),),
     )

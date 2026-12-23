@@ -19,6 +19,7 @@ import json
 import logging
 
 import re
+import uuid
 
 from flask import Blueprint, Response, jsonify, request
 from flask_jwt_extended import get_jwt_identity, jwt_required
@@ -181,8 +182,11 @@ def delete_campaign_clips(campaign_id):
         ensure_messages_voice_columns(cursor)
         gone = voice_clips.forget_sent_clips(cursor, campaign_id)  # unsent drafts: the 24 h sweep
         conn.commit()
-        voice_clips.drop_files(gone)  # files only once the rows are gone for good
-        return jsonify({"deleted": len(gone)}), 200
+        left = voice_clips.drop_files(gone)  # files only once the rows are gone for good
+        if left:  # speech service away: the daily sweep deletes these files later
+            voice_clips.keep_for_retry(cursor, [(c, campaign_id) for c in left])
+            conn.commit()
+        return jsonify({"deleted": len(gone), "pending": len(left)}), 200
     except Exception as e:  # noqa: BLE001
         logger.error("delete chronicle clips error: %s", type(e).__name__)
         return jsonify({"error": "Failed to delete the recordings"}), 500
@@ -466,7 +470,11 @@ def _room_ok(cursor, campaign_id, location_id, user_id):
     row, _ = _campaign_access(cursor, campaign_id, user_id)
     if row is None:
         return None
-    cursor.execute("SELECT campaign_id, is_open FROM locations WHERE id = %s", (location_id,))
+    cursor.execute(
+        "SELECT campaign_id, is_open FROM locations "
+        "WHERE id = %s AND (is_active IS NULL OR is_active = TRUE)",
+        (location_id,),
+    )
     loc = cursor.fetchone()
     if not loc or int(loc["campaign_id"]) != int(campaign_id):
         return None
@@ -503,6 +511,7 @@ def create_clip():
     if len(data) > voice_clips.max_clip_bytes():
         return jsonify({"error": "too_large"}), 413
     conn, cursor = _open()
+    clip_id = None
     try:
         camp = _room_ok(cursor, campaign_id, location_id, user_id)
         if camp is None:
@@ -518,24 +527,37 @@ def create_clip():
         if transcript_check.enabled():  # phase 6: names as a Whisper hint, Laya flags misheard words
             fields["prompt"] = transcript_check.whisper_prompt(names, lang)
             fields["check"] = "1"
+        # our own id, so the file can be found again when the answer never comes
+        clip_id = fields["clip"] = uuid.uuid4().hex
         try:
             status, job = speech_client.call_upload("/stt", fields, "clip", data, mime)
         except speech_client.SpeechUnavailable:
+            voice_clips.keep_failed_upload(cursor, clip_id, campaign_id)
+            conn.commit()
             return jsonify(_SPEECH_DOWN[0]), 503
         if status >= 400 or not job.get("clip"):
             code = job.get("error") if isinstance(job.get("error"), str) else "speech_failed"
             return jsonify({"error": code}), (503 if status >= 500 else 400)
+        clip_id = job["clip"]
         try:
             dur_ms = int(round(float(job["duration"]) * 1000)) if job.get("duration") else None
         except (TypeError, ValueError):
             dur_ms = None
-        voice_clips.record(cursor, job["clip"], campaign_id, location_id, user_id, lang, dur_ms)
+        voice_clips.record(cursor, clip_id, campaign_id, location_id, user_id, lang, dur_ms)
         conn.commit()
         out = _job_out(job)
-        out["clip_id"] = job["clip"]
+        out["clip_id"] = clip_id
         return jsonify(out), 200
     except Exception as e:  # noqa: BLE001
         logger.error("clip upload error: %s", type(e).__name__)
+        if clip_id:  # the player is told it failed, so the file must not stay
+            try:
+                conn.rollback()
+                left = voice_clips.drop_files([clip_id])
+                voice_clips.keep_for_retry(cursor, [(c, campaign_id) for c in left])
+                conn.commit()
+            except Exception as e2:  # noqa: BLE001
+                logger.error("clip %s not cleaned up: %s", clip_id[:8], type(e2).__name__)
         return jsonify({"error": "Failed to keep the recording"}), 500
     finally:
         conn.close()

@@ -35,6 +35,7 @@
     "willpower": "Spend Willpower (+1 automatic success, can’t be cancelled)"
   },
   "hungerSource": "{{name}}'s sheet: {{hunger}}",
+  "noHungerSource": "none for Willpower and Humanity rolls",
   "history": {
     "open": "Roll history",
     "failed": "Could not load the roll history.",

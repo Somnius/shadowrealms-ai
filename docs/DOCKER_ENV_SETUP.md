@@ -81,7 +81,7 @@ and recreate the container with `docker compose up -d backend`. See [SECURITY_MO
 
 - `docker compose` reads `.env` from the repository root and substitutes `${VAR}` / `${VAR:-default}` in `docker-compose.yml`.
 - Only the variables listed under the backend's `environment:` reach the container. Anything else in `.env` is ignored by the app.
-- Some values are fixed in `docker-compose.yml` (for example `LM_STUDIO_URL`, `CHROMADB_HOST`, `REDIS_HOST`, `LOG_LEVEL`); changing them in `.env` has no effect. `env.template` groups these under "Fixed in docker-compose.yml".
+- Some values are fixed in `docker-compose.yml` (for example `CHROMADB_HOST`, `REDIS_HOST`, `LOG_LEVEL`); changing them in `.env` has no effect. `env.template` groups these under "Fixed in docker-compose.yml".
 - After changing `.env`, recreate the container: `docker compose up -d backend`. A plain `restart` keeps the old environment.
 
 ## Environment variables
@@ -108,7 +108,7 @@ and recreate the container with `docker compose up -d backend`. See [SECURITY_MO
 | `GUNICORN_WORKERS` | `2` | gunicorn worker processes. |
 | `GUNICORN_THREADS` | `48` | Threads per worker. Each open live-update stream and each Storyteller reply holds one. |
 | `GUNICORN_BIND` | `127.0.0.1:5000` | Keep it on loopback: nginx is the only intended client, and the app trusts one proxy hop. |
-| `JWT_ACCESS_TOKEN_MINUTES` | `360` (compose), `30` (code) | Access token lifetime. The frontend refreshes expired tokens automatically. |
+| `JWT_ACCESS_TOKEN_MINUTES` | `30` | Access token lifetime. The frontend refreshes expired tokens automatically. |
 | `JWT_REFRESH_TOKEN_DAYS` | `14` | Lifetime of the refresh cookie (HttpOnly). |
 | `JWT_SESSION_MAX_DAYS` | `30` | A session can't be extended past this, however often it refreshes. |
 | `BCRYPT_ROUNDS` | `12` | Password hashing cost (never below 12). |
@@ -123,10 +123,12 @@ and recreate the container with `docker compose up -d backend`. See [SECURITY_MO
 
 | Variable | Default | What it does |
 |----------|---------|--------------|
+| `LM_STUDIO_URL` | `http://localhost:1234` | The local model server: LM Studio, or the local gate ([LOCAL_GATE.md](LOCAL_GATE.md)). |
 | `LM_STUDIO_API_KEY` | empty | Only if LM Studio has authentication turned on. |
 | `LM_STUDIO_MODEL` | `auto` | `auto` uses the model LM Studio has loaded. |
 | `LM_STUDIO_TIMEOUT` | `120` (compose), `30` (template) | Seconds per LM Studio request. |
 | `LM_STUDIO_REASONING_EFFORT` | empty (compose), `none` (template) | `none` turns off "thinking" on reasoning models; empty uses the model's default. |
+| `OLLAMA_URL` | `http://localhost:11434` | Ollama server. Set but empty = no Ollama. |
 | `OLLAMA_MODEL` | `llama3.2:3b` | Default Ollama model (the same small model the Utility role uses; `ollama pull llama3.2:3b`). |
 | `OLLAMA_TIMEOUT` | `30` | Seconds per Ollama request. |
 | `STORYTELLER_EL_MODEL` | `llama-krikri-8b-instruct` | Default model of the Greek Storyteller role. Changeable in Admin, Ai System. |
@@ -135,7 +137,7 @@ and recreate the container with `docker compose up -d backend`. See [SECURITY_MO
 | `OOC_VIOLATION_THRESHOLD` | `0.8` | Classifier score at which a message in an OOC room counts as a violation. |
 | `OPENAI_REASONING_EFFORT` | `none` | Sent to OpenAI reasoning models when an admin enables OpenAI. |
 | `STORYTELLER_ATTEMPT_TIMEOUT` | `45` | Seconds per model attempt for a Storyteller reply. |
-| `STORYTELLER_TIME_BUDGET` | `55` | Seconds for the whole fallback chain (nginx allows `/api` 60 s). |
+| `STORYTELLER_TIME_BUDGET` | `55` | Seconds for a whole Storyteller reply: building the prompt and the fallback chain (nginx allows `/api` 60 s). |
 | `STORYTELLER_CONTEXT_TOKENS` | `8192` | Context window the Storyteller prompt is trimmed to (lowered to LM Studio's loaded context if smaller). |
 | `JEV_MODEL` | `jev-latest` | Typesafe Jev classifier model (the key is set in the admin panel). |
 | `LAYA_RUNTIME` | `/app/ml/laya/infer.py` (fixed in compose) | Laya classifier runtime. The model is read from `data/laya/model`. |
@@ -156,7 +158,7 @@ Cloud keys (Anthropic, OpenAI) and the Typesafe Jev key are not environment vari
 
 ### Not passed to the backend
 
-- **Fixed in `docker-compose.yml`:** `FLASK_HOST`, `FLASK_PORT`, `FLASK_DEBUG`, `LM_STUDIO_URL`, `OLLAMA_URL`, `CHROMADB_HOST`, `CHROMADB_PORT`, `REDIS_HOST`, `REDIS_PORT`, `GPU_THRESHOLD_HIGH`, `GPU_THRESHOLD_MEDIUM`, `LOG_LEVEL`, `LOG_FILE`. Edit `docker-compose.yml` to change them.
+- **Fixed in `docker-compose.yml`:** `FLASK_HOST`, `FLASK_PORT`, `FLASK_DEBUG`, `CHROMADB_HOST`, `CHROMADB_PORT`, `REDIS_HOST`, `REDIS_PORT`, `GPU_THRESHOLD_HIGH`, `GPU_THRESHOLD_MEDIUM`, `LOG_LEVEL`, `LOG_FILE`. Edit `docker-compose.yml` to change them.
 - **Code defaults only** (not in `docker-compose.yml`; add them there to change them): `AUTH_COOKIE_SECURE` (`auto`: Secure refresh cookie only over HTTPS), `GUNICORN_TIMEOUT`, `GUNICORN_GRACEFUL_TIMEOUT`, `GUNICORN_KEEPALIVE`, `GUNICORN_LOGLEVEL`, `FORWARDED_ALLOW_IPS`, `RATELIMIT_STORAGE_URI`, `LM_STUDIO_MODEL_FALLBACK`, `LAYA_MODEL_DIR`.
 - **Removed in v0.9.2:** the old "Legacy / unused" block of `env.template` (`DATABASE`, the SQLite path from before PostgreSQL, `OPENAI_API_KEY`, `LLM_*`, `AI_MAX_TOKENS_*`, `AI_TEMPERATURE_*`, `CHROMADB_COLLECTION`, `REDIS_DB`, `REDIS_PASSWORD`, `JWT_ACCESS_TOKEN_EXPIRES`, `JWT_REFRESH_TOKEN_EXPIRES`, `LOG_FORMAT`, `ALLOWED_HOSTS`, `GREEK_*`, `BACKUP_*`, `DEFAULT_RPG_SYSTEM`, `DEVELOPMENT_MODE`, `TESTING_MODE`, `MOCK_AI_RESPONSES`). Nothing passed them to the backend; if your `.env` still has them, they are ignored and can be deleted.
 - **Host scripts:** `BOOK_SOURCE_URL` is read from `.env` by `books/sync_wod_books.py` only (see [books/README.md](../books/README.md)).

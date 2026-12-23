@@ -166,3 +166,17 @@ test('legacy authFetch keeps the response body readable for the caller', async (
   const r = await authFetch('/api/admin/users', { headers: { Authorization: 'Bearer old' } });
   expect(await r.json()).toEqual({ list: [1] });
 });
+
+test('a password change sent with an expired token refreshes and retries instead of waiting for itself', async () => {
+  global.fetch = jest.fn(async (url, opts = {}) => {
+    if (String(url).endsWith('/auth/refresh')) return res(200, { access_token: 'renewed' });
+    return bearer(opts) === 'Bearer renewed' ? res(200, { access_token: 'fresh' }) : res(401, { code: 'TOKEN_EXPIRED' });
+  });
+  const change = apiFetch('old', '/auth/change-password', { method: 'POST', body: {}, ownsTransition: true });
+  holdSession(change);
+  const r = await Promise.race([change, new Promise((resolve) => setTimeout(() => resolve('stuck'), 500))]);
+  expect(r).not.toBe('stuck');
+  expect(r.status).toBe(200);
+  expect(global.fetch.mock.calls.some(([url]) => String(url).endsWith('/auth/refresh'))).toBe(true);
+  expect(unauthorized).not.toHaveBeenCalled();
+});

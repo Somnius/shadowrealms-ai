@@ -304,3 +304,25 @@ def test_canonical_tag_is_one_line_even_with_odd_sheet_text():
     tag = canonical_tag({"label": "Dexterity + Stealth", "specialty": "Night\nwork]", "pool": 6,
                          "edition": "classic", "difficulty": 6})
     assert "\n" not in tag and tag.count("]]") == 1 and "specialty Night work)" in tag
+
+
+def test_v5_pools_count_only_what_the_creation_check_counts():
+    row = {
+        "attributes": json.dumps({"strength": 2, "charisma": 3, "power": 90}),
+        "skills": json.dumps({"physical": {"brawl": 2, "ninjutsu": 80}}),
+        "wod_meta": json.dumps({
+            "disciplines": [{"name": "Potence", "level": 2, "dots": 70}, {"name": "Dominate", "level": 0, "dots": 60},
+                            {"label": "Presence", "level": 5}],
+            "vampire": {"disciplines": [{"name": "Auspex", "level": 50}]},
+        }),
+    }
+    assert dp.compute_pool(row, ["Strength", "Potence"], "v5")["pool"] == 4
+    assert dp.compute_pool(row, ["Charisma", "Dominate"], "v5")["pool"] == 3
+    for name in ("Power", "Ninjutsu", "Presence", "Auspex"):
+        assert dp.compute_pool(row, ["Strength", name], "v5")["unknown"] == [name]
+
+
+def test_a_decimal_on_a_sheet_counts_as_a_whole_number_and_infinity_as_nothing():
+    assert dp._num(3.0) == 3
+    assert dp._num(float("inf")) is None
+    assert dp._num(float("nan")) is None

@@ -39,6 +39,14 @@ def read_env(path):
     return env
 
 
+def repo_version():
+    """VERSION from the repo's env.template: the code that runs, not what settings.env was made from."""
+    try:
+        return read_env(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "env.template")).get("VERSION")
+    except OSError:
+        return None
+
+
 def write(path, env):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -84,7 +92,15 @@ def main(home):
         # No Ollama on the native install: nothing falls back to it and the utility role uses the
         # loaded model (docs/NATIVE.md). SR_OLLAMA_URL in settings.env brings it back.
         "OLLAMA_URL": s.get("SR_OLLAMA_URL", ""),
+        # Stored times are UTC everywhere (Docker's containers ran in UTC): Python's clock and every
+        # database session, whatever the host's zone is. The nightly backup still uses the host's
+        # local hour (services/backups.py).
+        "TZ": "UTC",
+        "PGTZ": "UTC",
     })
+    version = repo_version()
+    if version:
+        backend["VERSION"] = version
     if not backend["OLLAMA_URL"] and backend.get("UTILITY_PROVIDER", "ollama") == "ollama":
         backend["UTILITY_PROVIDER"], backend["UTILITY_MODEL"] = "lm_studio", ""
     write(os.path.join(home, "run", "backend.env"), backend)
@@ -101,6 +117,7 @@ def main(home):
         "OMP_NUM_THREADS": "2",
         "LD_LIBRARY_PATH": ":".join(os.path.join(site, d, "lib") for d in ("cublas", "cudnn", "cuda_nvrtc")),
         "PATH": os.path.join(home, "runtime", "bin") + ":/usr/bin:/bin",
+        "TZ": "UTC",
     }
     speech["HF_HOME"] = os.path.join(speech["VOICE_MODELS_DIR"], "hf")
     for k, v in s.items():  # VOICE_* and GEMINI_* settings pass through

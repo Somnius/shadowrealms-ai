@@ -315,3 +315,41 @@ def test_prompt_names_only_those_in_the_night():
     system = msgs[0]["content"]
     assert "Metaxourgio Archive" not in system
     assert "Μαρώ" in system and "The Echoing Basement" in system
+
+
+def test_strip_footer_takes_only_the_footer_and_stays_fast_on_long_runs():
+    import time
+
+    body = "# Athens\n\nThe story.\n\n---\n\nMore."
+    for lang in ("en", "el"):
+        for edited, translated in ((False, False), (True, True)):
+            assert cd.strip_footer(body + "\n" + "\n".join(cd._footer(lang, edited, translated))) == body + "\n"
+    # the footer as written before 0.26, and one with a blank line under the rule
+    assert cd.strip_footer(body + "\n\n---\n_Written by ShadowRealms AI_ · <https://lefteros.com/apps/shadowrealms-ai/>\n") == body + "\n"
+    assert cd.strip_footer(body + "\n\n-----\n\n_x_ · [lefteros.com/a](https://lefteros.com/a/)") == body + "\n"
+    assert cd.strip_footer(body) == body + "\n"
+    assert cd.strip_footer("") == "\n"
+    t0 = time.monotonic()
+    for filler in ("\n", "-", "-\n", " "):
+        text = "a" + filler * 199_000 + "b"
+        assert cd.strip_footer(text) == text.rstrip() + "\n"
+    text = "_" + "_ · [lefteros.com/x" * 10_000  # one long line of footer beginnings
+    assert cd.strip_footer(text) == text + "\n"
+    assert time.monotonic() - t0 < 2
+
+
+def test_digest_prompts_name_only_what_their_text_uses():
+    names = ["Marcus Vell", "Vasilissa the Hidden Traitor", "The Crypt"]
+    ch = {"chapter": {"title": "A night", "summary": ["Marcus Vell found the note."]}, "room": "Elysium",
+          "started_at": datetime(2026, 10, 1, 21, 0)}
+    system = cd.era_messages("en", [(1, ch)], names)[0]["content"]
+    assert "Marcus Vell" in system and "Vasilissa" not in system and "The Crypt" not in system
+    system = cd.final_messages("en", [{"so_far": ["Marcus Vell found the note."]}], names)[0]["content"]
+    assert "Marcus Vell" in system and "Vasilissa" not in system and "The Crypt" not in system
+
+
+def test_era_hash_follows_a_night_written_again():
+    ch = {"key": "k", "source_hash": "h", "visibility": "all", "written_at": datetime(2026, 10, 1, 21, 0)}
+    again = dict(ch, written_at=datetime(2026, 10, 2, 9, 0))
+    assert cd.era_hash([(1, ch)], "en") == cd.era_hash([(1, dict(ch))], "en")
+    assert cd.era_hash([(1, ch)], "en") != cd.era_hash([(1, again)], "en")

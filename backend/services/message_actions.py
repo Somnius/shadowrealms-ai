@@ -105,13 +105,18 @@ def older_page(rows_newest_first: List[Any], limit: int) -> Tuple[List[Any], boo
 
 _WS = re.compile(r"\s+")
 _MD_NOISE = re.compile(r"[*_`#>~]+")
-# [[roll: Label | 6 dice | ...]] (the AI's roll requests) reads as its label.
-_ROLL_TAG = re.compile(r"\[\[\s*roll\s*:\s*([^\]|\n]*?)\s*(?:\|[^\]\n]*)?\]\]", re.IGNORECASE)
+# [[roll: Label | 6 dice | ...]] (the AI's roll requests) reads as its label. The body is matched
+# in one piece and split in Python: a pattern that also trims the label backtracks badly on
+# long runs of spaces.
+_ROLL_TAG = re.compile(r"\[\[\s*roll\s*:([^\[\]\n]*)\]\]", re.IGNORECASE)
+# A quote shows REPLY_EXCERPT_CHARS; only the start of a long message is cleaned up.
+_EXCERPT_SOURCE_CHARS = 4000
 
 
 def reply_excerpt(content: Any, limit: int = REPLY_EXCERPT_CHARS) -> str:
     """One line of plain-ish text from a message for a reply quote."""
-    text = _ROLL_TAG.sub(lambda m: m.group(1), str(content or ""))
+    text = str(content or "")[:_EXCERPT_SOURCE_CHARS]
+    text = _ROLL_TAG.sub(lambda m: m.group(1).split("|", 1)[0].strip(), text)
     text = _MD_NOISE.sub("", text)
     text = _WS.sub(" ", text).strip()
     if len(text) > limit:

@@ -17,7 +17,7 @@ import {
   classicGhoulServerErrors,
 } from './classicGhoul';
 import { abilityPools, attributePools, computeClassicFreebies } from './validation';
-import { translateSheetError } from './i18nErrors';
+import { translateSheetError, translateSheetErrors } from './i18nErrors';
 import { setLanguage } from '../i18n';
 import { THEO, martaSheet } from './__fixtures__/classicGhoulFixtures';
 
@@ -144,6 +144,21 @@ test('the messages read in Greek', () => {
   expect(translateSheetError('Last fed: at most 60 characters.')).toBe('Τελευταία φορά που ήπιε: έως 60 χαρακτήρες.');
 });
 
+test('several problems in one section are each translated', () => {
+  setLanguage('el', { remember: false, save: false });
+  const raw = validateClassicGhoulSheet(martaSheet({ name: '', concept: 'x'.repeat(201), disciplines: [], backgrounds: [] }), THEO);
+  const out = translateSheetErrors(raw);
+  [S.identity, S.advantages].forEach((id) => {
+    const parts = raw[id].split('\n');
+    expect(parts.length).toBeGreaterThan(1);
+    parts.forEach((m) => {
+      expect(translateSheetError(m)).not.toBe(m);
+      expect(out[id]).toContain(translateSheetError(m));
+    });
+    expect(out[id]).not.toContain('\n');
+  });
+});
+
 test("the server's problems land on their sections, a too-long text as the client's message", () => {
   const e = classicGhoulServerErrors([
     'wod_meta.ghoul.feeding.last must be text of at most 60 characters',
@@ -153,7 +168,7 @@ test("the server's problems land on their sections, a too-long text as the clien
     'attributes must be an object',
     'skills.talents must be an object',
   ]);
-  expect(e[S.bond]).toBe('Last fed: at most 60 characters. wod_meta.ghoul.bond.stage must be between 0 and 3');
+  expect(e[S.bond]).toBe('Last fed: at most 60 characters.\nwod_meta.ghoul.bond.stage must be between 0 and 3');
   expect(e[S.advantages]).toBe('wod_meta.backgrounds[0]: ghouls take no Herd (Fatal Addiction)');
   expect(e[S.identity]).toBe('Concept: at most 200 characters.');
   expect(e[S.attributes]).toBe('attributes must be an object');

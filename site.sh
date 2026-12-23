@@ -4,13 +4,15 @@
 #
 #   ./site.sh start     start Docker if needed, every container, and wait for the backend. With LM Studio it
 #                       also starts LM Studio and loads its models (--no-ai skips that); with the local gate
-#                       (LOCAL_GATE_SESSION in .env) nothing is preloaded: llama-swap loads models on demand
+#                       (LOCAL_GATE_SESSION in .env, native: settings.env) nothing is preloaded: llama-swap loads models on demand
 #   ./site.sh stop      stop every container (data stays in the volumes and data/)
 #   ./site.sh restart   stop, then start
 #   ./site.sh status    containers, the site's answer, the AI servers, and the autostart setting
 #   ./site.sh logs [service]   follow the logs (all services, or one: backend, nginx, ...)
 #   ./site.sh autostart on|off   on: the containers come back whenever Docker starts (restart: unless-stopped);
 #                       off: only when started here (restart: no). Saved as SR_RESTART in .env.
+#   ./site.sh update    native install, after pulling new code: update the runtime, build the frontend,
+#                       restart (Docker: see "After a code update" in RUNNING.md)
 #   ./site.sh gui       the same in a small zenity window
 #   ./site.sh install-launcher   add "ShadowRealms" to the app launcher (opens the gui)
 #   ./site.sh mode [docker|native]   which install the commands above drive (SR_MODE in .env).
@@ -66,7 +68,11 @@ site_answer() {
   echo "Site: $url -> ${code:-no answer}${version:+, backend $version}"
 }
 
-uses_gate() { [ -f .env ] && grep -q '^LOCAL_GATE_SESSION=.\+' .env; }
+uses_gate() {
+  local f=.env
+  if native_mode; then f="${SR_NATIVE_HOME:-$HOME/.local/share/shadowrealms}/settings.env"; fi
+  [ -f "$f" ] && grep -q '^LOCAL_GATE_SESSION=.\+' "$f"
+}
 
 host_ai() {
   if uses_gate; then
@@ -131,6 +137,7 @@ start() {
     start_lm_studio
   fi
   need_docker
+  ./docker-up.sh --dirs-only
   compose up -d
   wait_backend
   site_answer
@@ -246,6 +253,9 @@ case "${1:-}" in
   stop) stop ;;
   restart) stop; start "${2:-}" ;;
   status) status ;;
+  update)
+    native_mode || { echo "update is for the native install. For Docker see \"After a code update\" in RUNNING.md" >&2; exit 2; }
+    NATIVE update; site_answer ;;
   logs) if native_mode; then NATIVE logs "${2:-backend}"; else need_docker; shift; compose logs -f --tail 100 "$@"; fi ;;
   mode)
     case "${2:-}" in

@@ -12,6 +12,7 @@ import logging
 
 from services.dice_chat import DicePostError, check_room, post_roll, resolve_speaker
 from services.dice_service import dice_service
+from services.play_suspension import suspension_for
 from services.rules_edition import CLASSIC, V5, edition_of, reroll_ones_cancel
 from services.v5_dice import clamp_hunger, normalize_v5_leniency
 
@@ -74,6 +75,7 @@ def character_ok_for_user_campaign(cursor, character_id: int, user_id: int, camp
         """
         SELECT 1 FROM characters
         WHERE id = %s AND user_id = %s AND campaign_id = %s
+          AND (is_active IS NULL OR is_active = TRUE)
         """,
         (character_id, user_id, campaign_id),
     )
@@ -127,6 +129,10 @@ def hunger_override_note(hunger: int, sheet_hunger: int) -> str:
     return f"Hunger override: {hunger} (sheet {sheet_hunger})"
 
 
+def no_hunger_note(sheet_hunger: int) -> str:
+    return f"No Hunger dice: rolled as a Willpower/Humanity roll (sheet Hunger {sheet_hunger})"
+
+
 def _refuse(message, status=400):
     raise DicePostError({'error': message}, status)
 
@@ -135,11 +141,12 @@ def perform_manual_roll(
     cursor, user_id: int, campaign_id: int, *, pool_size: int, pool_expression=None,
     difficulty_arg=None, character_id=None, location_id=None, hunger_arg=None,
     specialty_arg=False, willpower_arg=False, hidden=False, speak_as=None,
-    action_description='Dice roll', roll_type='manual',
+    action_description='Dice roll', roll_type='manual', no_hunger=False,
 ) -> dict:
     """
     Roll, insert the dice_rolls row (and, with location_id, the room post) on ``cursor``.
     No commit. Returns {roll_id, edition, roll_result, chat_message, message_ids}.
+    no_hunger (V5): a Willpower or Humanity roll, which never takes Hunger dice (core p. 205).
     """
     if not user_can_access_campaign(cursor, user_id, campaign_id):
         _refuse('Campaign not found or access denied', 403)
@@ -159,6 +166,9 @@ def perform_manual_roll(
     if character_id is not None:
         if not character_ok_for_user_campaign(cursor, character_id, user_id, campaign_id):
             _refuse('Character not found or not yours in this campaign')
+        held = suspension_for(cursor, character_id, user_id)
+        if held:
+            raise DicePostError(held, 403)
 
     leniency_floor = None
     v5_leniency = None
@@ -169,6 +179,10 @@ def perform_manual_roll(
             _refuse('Location not found in this campaign')
         check_room(cursor, user_id, campaign_id, location_id)
         speaker = resolve_speaker(cursor, user_id, campaign_id, speak_as, character_id)
+        # A line in the character's voice is that character's roll: sheet Hunger and the
+        # Willpower cost of a reroll apply even when the request named no character.
+        if speaker[0] == 'character' and character_id is None:
+            character_id = speaker[1]
 
     if edition == V5:
         sheet_hunger = None
@@ -177,6 +191,11 @@ def perform_manual_roll(
         if hunger_arg is not None:
             if hunger_arg < 0 or hunger_arg > 5:
                 _refuse('hunger must be between 0 and 5')
+        # Only with Hunger 0 or none: a Hunger typed in by hand is still an override.
+        no_hunger = bool(no_hunger) and not hunger_arg
+        if no_hunger:
+            hunger = 0
+        elif hunger_arg is not None:
             hunger = hunger_arg
         elif sheet_hunger is not None:
             hunger = sheet_hunger
@@ -196,7 +215,15 @@ def perform_manual_roll(
         }
         # A Hunger sent with the request that differs from the sheet is recorded and
         # shown, so the table can see the roll didn't use the character's Hunger.
-        if sheet_hunger is not None and hunger_arg is not None and hunger_arg != sheet_hunger:
+        # A roll without Hunger dice by rule is not an override, but it is still said in the
+        # room: the flag comes from the client, so it must not hide a real override.
+        if no_hunger and sheet_hunger:
+            modifiers['no_hunger'] = True
+            modifiers['sheet_hunger'] = sheet_hunger
+            roll_result['no_hunger'] = True
+            roll_result['sheet_hunger'] = sheet_hunger
+            roll_result['hunger_note'] = no_hunger_note(sheet_hunger)
+        elif sheet_hunger is not None and hunger_arg is not None and hunger_arg != sheet_hunger:
             modifiers['sheet_hunger'] = sheet_hunger
             modifiers['hunger_override'] = hunger_arg
             roll_result['sheet_hunger'] = sheet_hunger
@@ -252,7 +279,9 @@ def perform_manual_roll(
         chat_message = dice_service.format_v5_roll_for_chat(
             roll_result, character_name, action_description
         )
-        if roll_result.get('hunger_note'):
+        if roll_result.get('no_hunger'):
+            chat_message += f"\n{roll_result['hunger_note']}"
+        elif roll_result.get('hunger_note'):
             chat_message += f"\n⚠️ {roll_result['hunger_note']}"
     else:
         chat_message = dice_service.format_roll_for_chat(

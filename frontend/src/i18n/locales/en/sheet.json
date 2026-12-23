@@ -2,6 +2,7 @@
   "loadFailed": "Could not load the character sheet.",
   "pts": "({{n}} pts)",
   "untitled": "Character",
+  "broken": "This sheet could not be shown: some of its saved data is not in the expected form. A Storyteller or an admin can repair it.",
   "close": "Close",
   "classicIntro": "Classic WoD–style sheet (read-only). Numbers match your sealed chronicle record.",
   "identity": "Identity",
@@ -50,7 +51,6 @@
       "skillNoDot": "{{skill}} needs at least one dot for a specialty.",
       "duplicate": "{{skill}} already has the {{name}} specialty.",
       "requires": "{{name}} needs {{requires}}: the Storyteller checks that.",
-      "repeat": "The sheet already has {{name}} as often as it can be taken.",
       "catalogError": "The rules catalog could not be read, so the Storyteller decides."
     },
     "status": {

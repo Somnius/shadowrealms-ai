@@ -72,7 +72,8 @@ export function phoneEngine(getSettings, getFallback = () => null) {
   let gen = 0; // bumped by cancel(): a cancelled line never goes on to its next chunk
   const toFallback = (item, done, onPart) => {
     const fb = getFallback();
-    if (fb) fb.speak(item, done, onPart);
+    // noServer: the server voices already handed this line over, so it is not sent back to them
+    if (fb && !item.noServer) fb.speak(item, done, onPart);
     else done();
   };
   return {

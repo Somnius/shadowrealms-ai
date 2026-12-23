@@ -258,7 +258,7 @@ All under `/api`, JSON, JWT bearer auth unless noted. Rate limits per route are 
 | Downtime rounds | `/campaigns/:id/downtime` | player view (get), projects (create), projects/:pid/phases (declare), phases/:phid/roll; Storyteller: rounds (list, create, resolve, reopen, release), inbox, phases/:phid/setup, phases/:phid/resolve, projects/:pid (edit), projects/:pid/indicators, indicators/:iid, variables (list, create, edit), changes |
 | Spend requests | `/characters/:id/spend-requests`, `/campaigns/:id/spend-requests` | create, list, resolve |
 | Rules catalog | `/rules/v5` | catalog, guided |
-| AI | `/ai` | health, status, llm/status, llm/test, chat, slash, slash/commands, world-building, memory/:campaign |
+| AI | `/ai` | health, llm/status, llm/test (site admins), chat, slash, slash/commands, world-building, memory/:campaign (Storyteller and site admins) |
 | Chronicle so far | `/campaigns/:id/chronicle` | get, chapters, estimate, jobs, exports (.md/.pdf, minutes), edit, settings, session-marks, recap (visit, get, tts); `/chronicle-health`, `/chronicle-archives` |
 | Voice | `/voice`, `/campaigns/:id/voice-*` | settings, voices, tts jobs and audio, preview, clips and stt jobs, translations, translate, health, cloud-settings |
 | Rule books (admin) | `/rule-books` | status, delete |

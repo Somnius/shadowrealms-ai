@@ -420,3 +420,81 @@ def test_staff_edits_keep_the_creation_record(api):
     meta["creation"] = {"validated": True, "override": {"by": 1, "reason": "forged"}}
     assert api.call("PUT", f"/api/characters/{cid}", 1, {"wod_meta": meta}).status_code == 200
     assert api.meta(cid)["creation"] == stored
+
+
+def _cheat(**kw):
+    b = body(VALID)
+    for path, value in kw.items():
+        at = b
+        keys = path.split("__")
+        for k in keys[:-1]:
+            at = at[int(k)] if isinstance(at, list) else at[k]
+        if isinstance(at, list) and keys[-1] == "append":
+            at.append(value)
+        else:
+            at[keys[-1]] = value
+    return b
+
+
+@pytest.mark.parametrize("change,problem", [
+    ({"attributes__power": 90}, "attributes.power"),
+    ({"skills__physical__ninjutsu": 80}, "skills.physical.ninjutsu"),
+    ({"wod_meta__disciplines__0__dots": 70}, "wod_meta.disciplines[0]"),
+    ({"wod_meta__disciplines__append": {"label": "Dominate", "level": 5}}, "needs a name"),
+    ({"wod_meta__vampire": {"disciplines": [{"name": "Dominate", "level": 50}]}}, "wod_meta.vampire"),
+    ({"wod_meta__advantages__0__dots": "3"}, "wod_meta.advantages[0].dots"),
+    ({"wod_meta__flaws__0__dots": 2.0}, "wod_meta.flaws[0].dots"),
+])
+def test_what_the_creation_check_would_not_count_is_refused(api, change, problem):
+    r = api.call("POST", "/api/characters/", 3, _cheat(**change))
+    assert r.status_code == 400
+    assert any(problem in p for p in r.get_json()["problems"]), r.get_json()
+    assert api.sql("SELECT COUNT(*) FROM characters") == [(0,)]
+
+
+def test_every_accepted_vector_has_a_clean_shape():
+    from services.character_sheet_v5 import creation_shape_problems
+    for c in DOC["cases"]:
+        if not c["expect"] and not c["name"].startswith("ghoul (classic)"):
+            p = c["payload"]
+            assert creation_shape_problems(p["attributes"], p["skills"], p["wod_meta"]) == [], c["name"]
+
+
+def test_nan_is_refused_and_an_old_stored_one_reads_as_null(api):
+    from services.strict_json import StrictJSONProvider
+    from flask_jwt_extended import create_access_token
+    from flask import Flask
+    from flask_jwt_extended import JWTManager
+    app = Flask(__name__)
+    app.json = StrictJSONProvider(app)
+    app.config.update(JWT_SECRET_KEY="unit-test-secret-key-of-enough-length", TESTING=True)
+    JWTManager(app)
+    app.register_blueprint(api.characters.bp, url_prefix="/api/characters")
+    with app.app_context():
+        head = {"Authorization": f"Bearer {create_access_token(identity='3')}"}
+    c = app.test_client()
+    api.sql("INSERT INTO characters (id, name, user_id, campaign_id, attributes, wod_meta) "
+            "VALUES (50, 'Old', 3, 12, '{\"strength\": Infinity}', '{\"x\": NaN}')")
+    for bad in ("NaN", "-Infinity", "1e999"):
+        raw = '{"name": "N", "campaign_id": 12, "system_type": "vampire", "wod_meta": {"x": %s}}' % bad
+        assert c.post("/api/characters/", data=raw, content_type="application/json", headers=head).status_code == 400
+        assert c.put("/api/characters/50", data='{"attributes": {"strength": %s}}' % bad,
+                     content_type="application/json", headers=head).status_code == 400
+    text = c.get("/api/characters/", headers=head).get_data(as_text=True)
+    assert "NaN" not in text and "Infinity" not in text
+    row = json.loads(text)["characters"][0]
+    assert row["attributes"] == {"strength": None} and row["wod_meta"] == {"x": None}
+
+
+def test_a_player_cannot_delete_a_fallen_character(api):
+    api.sql("ALTER TABLE users ADD COLUMN active_character_id INTEGER")
+    api.sql("CREATE TABLE character_moderation (id INTEGER PRIMARY KEY, character_id INTEGER, action TEXT, "
+            "death_type TEXT, death_description TEXT, moderated_at TEXT)")
+    api.sql("INSERT INTO characters (id, name, user_id, campaign_id, is_active) VALUES (60, 'Fallen', 3, 10, 0), "
+            "(61, 'Alive', 3, 10, 1)")
+    api.sql("INSERT INTO character_moderation (character_id, action, moderated_at) VALUES (60, 'kill', '2026-01-01')")
+    r = api.call("DELETE", "/api/characters/60", 3)
+    assert r.status_code == 409 and r.get_json()["error_code"] == "character_fallen"
+    assert api.call("DELETE", "/api/characters/61", 3).status_code == 200
+    assert api.sql("SELECT id FROM characters") == [(60,)]
+    assert api.call("DELETE", "/api/characters/60", 1).status_code == 200

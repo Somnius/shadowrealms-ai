@@ -18,7 +18,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - README, SPEC, TECH_STACK and the docs index describe the native install, the local gate, tinyasr and the setup without Ollama.
 - `native/build.sh` defaults to `~/.local/share/shadowrealms`, the same home as `setup.sh` and `sr-native.sh`.
 - Docker: `OLLAMA_URL` comes from `.env` now (it was fixed in `docker-compose.yml`), so leaving it empty turns Ollama off there too. Unset keeps the old default.
+- Native install: everything runs in UTC (the backend, speech, the monitor and PostgreSQL), as on Docker. On a server in another time zone, chat times were shown hours off, the nightly chronicle run started early and a logged-out access token kept working until it expired. The nightly backup still goes by the server's local hour. Rows written before this keep the times they were stored with.
+- `./site.sh update`: the update after a code pull on the native install (runtime, frontend, restart). `/api/version` there follows the code.
+- `./site.sh stop` on the native install waits until every process has ended, so a restart or restore during an open request no longer leaves the site down. Pid files left over from a crash or reboot no longer match another program.
+- `sr-backup.sh restore` replaces the whole database, so a backup from before an upgrade can be restored. It also works on a stopped site and from any folder, and `--no-pre-backup` restores over a database that can't be dumped. It checks that it can write everything back before it changes anything.
+- `sr-backup.sh` on Docker handles the chronicle archives and voice clips through the backend container, so backups keep working after a chronicle is deleted (its archive belongs to root).
+- `native/setup.sh` cleans up after a failed copy, so it can be run again.
+- Docker: `./site.sh start` and `./docker-up.sh` create the `data/` folders, so they don't end up owned by root. `VOICE_TRANSCRIPT_CHECK`, `TRANSCRIPT_CHECK_MODEL` and `VOICE_STT_MODEL` in `.env` reach the containers.
 - `./site.sh status` and the launcher's "Open site" use the native install's `SR_HTTP_PORT` instead of always port 80.
+
+### Security
+
+- Chronicle search and the AI memory routes check membership, and leave out closed rooms and hidden rolls for players. `/ai explain` and AI chat follow the same room rules.
+- A crafted message or edit copy can no longer keep a backend worker busy for minutes, and chat lines and roll reasons have a length limit.
+- Usernames and emails follow the registration rules everywhere, so nobody can take a look-alike of another name. Site helpers can no longer edit accounts.
+- Only staff can write to a chronicle's world and session memory, post system lines or make hidden rolls.
+- Avatars and portraits must be uploaded pictures, not links to other servers.
+- Updated `postcss-selector-parser`, `semver` and `parse5` (build and test tools).
+
+### Fixed
+
+- A temporary ban ends when its time is up, and an admin can't ban their own account.
+- A ChromaDB that hangs no longer holds requests for 90 seconds.
+- Storyteller replies no longer drop to the short mode, without long-term memory, just because the local model fills the graphics card.
+- A new native install on the default ports starts (the monitor took ChromaDB's port).
+- Background jobs (nightly chronicle, backups) carry on when a backend worker is replaced.
+- One night the model can't finish no longer blocks every later chronicle update, and "Rewrite everything" rewrites the story so far too.
+- V5 Willpower and Humanity rolls from a roll chip use no Hunger dice.
+- Failed sends keep their text, AI replies stay in their own room, and the microphone stops when the recorder closes.
+- Cancel in the downtime approval prompt no longer approves the request.
+- The README window works on the native install.
 
 ## [0.34.0] - 2026-12-20
 

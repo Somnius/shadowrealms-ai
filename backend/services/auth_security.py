@@ -185,9 +185,15 @@ def lock_seconds(failures: int, rule: ThrottleRule) -> int:
     return int(min(rule.cap_seconds, rule.base_seconds * (2 ** exp)))
 
 
+def fold_name(value: str) -> str:
+    """Lowercase, with the Greek final sigma as a plain one: lower() alone gives "νικος" for "ΝΙΚΟΣ"
+    but keeps "νικοσ" apart."""
+    return (value or "").strip().lower().replace("ς", "σ")
+
+
 def account_key(username: str) -> str:
     """Stable, bounded key part for a submitted username (case-insensitive, exists or not)."""
-    norm = (username or "").strip().lower()[:256]
+    norm = fold_name(username)[:256]
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:32]
 
 

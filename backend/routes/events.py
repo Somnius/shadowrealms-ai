@@ -59,7 +59,7 @@ POLL_SECONDS = float(os.environ.get("SR_EVENTS_POLL_SECONDS", "1"))
 PING_SECONDS = 10.0
 READABLE_REFRESH_SECONDS = 15.0  # re-check which rooms the viewer may read (room closed/opened)
 SLOTS = StreamSlots(
-    total=int(os.environ.get("SR_EVENTS_MAX_STREAMS", "64")),
+    total=int(os.environ.get("SR_EVENTS_MAX_STREAMS", "20")),
     per_user=int(os.environ.get("SR_EVENTS_MAX_STREAMS_PER_USER", "4")),
 )
 
@@ -151,6 +151,10 @@ def events_ticket(campaign_id):
 
 @events_bp.route("/campaigns/<int:campaign_id>/events", methods=["GET"])
 def events_stream(campaign_id):
+    if request.method == "HEAD":
+        # A HEAD body is never read, so the generator (and its release of the slot) would
+        # never run: answer before a ticket or a slot is taken.
+        return Response(status=200, mimetype="text/event-stream")
     claims = read_ticket_claims(_secret(), request.args.get("ticket", ""), campaign_id)
     if claims is None:
         return jsonify({"error": "Invalid or expired ticket"}), 401

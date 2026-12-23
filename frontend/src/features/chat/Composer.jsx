@@ -9,6 +9,8 @@ import RecorderSheet from '../voice/RecorderSheet';
 import { canRecord, isPushToTalkKey } from '../voice/recorder';
 
 const MAX_ROWS = 10;
+/** The server refuses longer lines (backend/routes/messages.py MAX_USER_MESSAGE_CHARS). */
+export const MAX_MESSAGE_CHARS = 8000;
 
 /** Voice options for the "Speaking as" control. */
 export function voiceOptions({ character, user, canStaff }) {
@@ -204,9 +206,16 @@ export default function Composer({
       if (onRoll) onRoll();
       return;
     }
+    const key = storeKey;
     setText('');
     const ok = await onSend(value, local);
-    if (ok === false) setText((cur) => (cur ? cur : value));
+    if (ok === false) {
+      // The text comes back in front of anything typed meanwhile, in the room it was written for.
+      const merged = (cur) => (cur ? `${value}\n${cur}` : value);
+      // Written to the draft directly too, so it is kept when the room (or the page) was left.
+      if (key) writeSession(key, merged(readSession(key, '')));
+      if (keyRef.current === key) setText(merged);
+    }
     requestAnimationFrame(() => ref.current && ref.current.focus());
   };
 
@@ -345,6 +354,7 @@ export default function Composer({
           aria-controls={open ? listId : undefined}
           aria-activedescendant={open ? `${listId}-${active}` : undefined}
           enterKeyHint="send"
+          maxLength={MAX_MESSAGE_CHARS}
         />
         <div className="sr-composer__tools">
           {voiceOn ? (

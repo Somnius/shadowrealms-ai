@@ -19,6 +19,8 @@ from typing import Any, Dict, Optional
 from services.voice_settings import normalize_campaign_voice_settings, normalize_user_voice_settings
 
 SPOKEN_MAX = 4000  # a whole Storyteller reply; it is spoken in chunks (0.22)
+RAW_MAX = SPOKEN_MAX * 4  # the stored text is cut to this before any pattern runs over it
+REASON_MAX = 600  # a roll line longer than this is read without its reason
 CHUNK_MAX = 220
 DICE_MAX = 200
 GENDERS = ("female", "male", "neutral")
@@ -55,10 +57,11 @@ def readout_kind(row: Dict[str, Any]) -> Optional[str]:
 
 def plain_text(text: Any) -> str:
     """Markdown and emoji off, whitespace collapsed (the speech service cleans again per language)."""
-    s = str(text or "")
+    s = str(text or "")[:RAW_MAX]
     s = re.sub(r"```[\s\S]*?```", " ", s)
-    s = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", s)
-    s = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", s)
+    # labels and targets stop at '[' so a run of brackets is scanned once, not once per bracket
+    s = re.sub(r"!\[[^\[\]]*\]\([^\[)]*\)", " ", s)
+    s = re.sub(r"\[([^\[\]]*)\]\([^\[)]*\)", r"\1", s)
     s = re.sub(r"[*_`~>#|]+", "", s)
     s = re.sub(r"[\U0001F000-\U0001FAFF☀-➿]️?", "", s)
     return re.sub(r"\s+", " ", s).strip()
@@ -75,9 +78,10 @@ def speaker_name(row: Dict[str, Any]) -> str:
 
 def spoken_text(row: Dict[str, Any], kind: str) -> str:
     """The words: dice as one sentence with the roller's name; IC / OOC lines start with the speaker."""
-    text = plain_text(strip_roll_tags(row.get("content")))
+    content = str(row.get("content") or "")[:RAW_MAX]
+    text = plain_text(strip_roll_tags(content))
     if kind == "dice":
-        first = plain_text(str(row.get("content") or "").split("\n")[0])
+        first = plain_text(content.split("\n")[0])
         who = speaker_name(row)
         line = first if first.lower().startswith(who.lower()) else f"{who}: {first}"
         return line[:DICE_MAX]
@@ -89,7 +93,9 @@ def spoken_text(row: Dict[str, Any], kind: str) -> str:
 # ---------------------------------------------------------------------------------------------
 # Read along (0.22): roll requests and dice said in the listener's language, text in chunks.
 
-ROLL_TAG_RE = re.compile(r"\[\[roll:\s*([^\]\n]+?)\s*\]\]")
+# The body is trimmed by parse_roll_tag, not by the pattern: optional spaces on both sides of a
+# lazy group made a long run of spaces very slow to reject.
+ROLL_TAG_RE = re.compile(r"\[\[roll:([^\[\]\n]+)\]\]")
 
 WORDS = {
     "en": {"roll": "Roll", "plus": "plus", "die": "die", "dice": "dice", "hunger": "Hunger",
@@ -182,7 +188,9 @@ def roll_request_sentence(req: Dict[str, Any], lang: str) -> str:
 
 def roll_reason(content: Any) -> tuple:
     """(reason, reroll) from the server's roll line ('… rolls (V5) for **Brawl**')."""
-    first = str(content or "").split("\n")[0]
+    first = str(content or "")[:RAW_MAX].split("\n")[0]
+    if len(first) > REASON_MAX:
+        return "", False
     m = re.search(r"\bfor \*\*(.+?)\*\*\s*$", first)
     reason = m.group(1).strip() if m else ""
     reroll = bool(re.search(r"\s*\(Willpower reroll\)$", reason))
@@ -226,7 +234,7 @@ def dice_sentence(who: str, content: Any, marker: Dict[str, Any], lang: str) -> 
     return ", ".join(bits)[:DICE_MAX] + "."
 
 
-_SPLIT = re.compile(r"([.!?…;·\u037e]+[\"'”»’)\]]*)\s+|\n+")
+_SPLIT = re.compile(r"([.!?…;·\u037e][\"'”»’)\]]*)\s+|\n+")
 SHORT = 60
 
 
@@ -276,7 +284,7 @@ def spoken_parts(row: Dict[str, Any], kind: str, listen_lang: str = "en",
             return [{"text": dice_sentence(speaker_name(row), row.get("content"), marker, ll), "lang": ll}]
         text = spoken_text(row, kind)
         return [{"text": text, "lang": guess_lang(text)}] if text else []
-    lang = guess_lang(ROLL_TAG_RE.sub(" ", str(row.get("content") or "")))  # the tags are English
+    lang = guess_lang(ROLL_TAG_RE.sub(" ", str(row.get("content") or "")[:RAW_MAX]))  # the tags are English
     parts = [{"text": c, "lang": lang} for c in split_chunks(spoken_text(row, kind))]
     if kind == "storyteller":
         src = row.get("content") if roll_source is None else roll_source

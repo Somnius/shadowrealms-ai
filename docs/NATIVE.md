@@ -92,6 +92,8 @@ Overall memory is about the same. The native setup has no Docker daemons, which 
 
 ## Code changes the native setup needed
 
+- The monitor's `/status` port is off on native (`SR_MONITOR_PORT=0` in `sr-native.sh`): the backend reads the status file, and the port's default (8000) is also ChromaDB's. In Docker it listens inside the container and is published on `127.0.0.1:8001`. `SR_MONITOR_HOST` (default `127.0.0.1`) and `SR_MONITOR_PORT` change it.
+- Logs: at `start`, a log in `logs/` over 20 MB whose service is not running is moved to `<name>.log.1` (one old copy kept). A site that is never restarted keeps growing its logs; use logrotate with `copytruncate` there.
 - `SR_STATUS_FILE` sets where the monitor writes and the backend reads `system_status.json` (it was fixed at `/app/logs/`; the Docker default is unchanged).
 - `setuptools` is in the native list because GPUtil still imports `distutils`, which Python 3.12 dropped.
 - `SR_INVITES_FILE` sets where the invite codes are kept (default unchanged: `backend/invites.json`).
@@ -108,9 +110,14 @@ native/setup.sh                              # new install: settings with fresh 
 #   (copies the settings, database, ChromaDB, voice clips and invite codes; Docker is only read)
 native/sr-native.sh start                    # postgres, redis, chroma, monitor, backend, speech, web
 native/sr-native.sh status | stop | restart | logs [name]
+native/sr-native.sh update                   # after pulling new code (or ./site.sh update)
 ```
 
 - `settings.env` in SR_HOME is the native `.env` (same keys). `native/render_env.py` turns it into the backend's and speech's environment at each start, with the native ports and paths; nothing comes from Docker.
+- `update` runs `build.sh` again (with `--voice` if speech is installed), builds the frontend with `npm`, swaps it into `SR_HOME/web` and restarts. `/api/version` comes from the repo's `env.template`, so it follows the code.
+- Everything runs in UTC, whatever the server's zone is: `render_env.py` sets `TZ` and `PGTZ`, and PostgreSQL gets `timezone = 'UTC'` (`start` adds the line to an older install). Stored times are UTC, as in Docker. The nightly backup still goes by the server's local hour ([BACKUPS.md](BACKUPS.md#nightly)).
+- `stop` waits for every process to end (the backend gets up to 35 s to finish open requests, then it's killed), so a restart always finds the ports free.
+- If `setup.sh` fails halfway it removes the database it had started to make; fix the problem and run it again.
 - Ports default to 8080 (web), 5000, 5432, 6379, 8000, 5055; pass `SR_HTTP_PORT=...` etc. to `setup.sh`, or set them in `settings.env`.
 - Each install keeps its own invite codes in `SR_HOME/invites.json` (`SR_INVITES_FILE`), so several installs can share one copy of the code.
 - Models aren't copied: `SR_MODELS_DIR` (with `voice/` and `laya/model`); `--from-docker` points it at the Docker install's `data/`.

@@ -403,6 +403,7 @@ export default function PlayPage() {
     if (!ready) return false;
     setAiFailure(null);
     setSending(true);
+    let replyCleared = false;
     try {
       const ok = await sendChatMessage(
         {
@@ -413,7 +414,15 @@ export default function PlayPage() {
           speakAs,
           character,
           onOptimistic: room.addOptimistic,
-          onSaved: room.resolveOptimistic,
+          onSaved: (cid, saved) => {
+            room.resolveOptimistic(cid, saved);
+            // Cleared once the line is saved, not after the Storyteller's answer: a reply target
+            // picked while the answer is written belongs to the next line.
+            if (saved) {
+              replyCleared = true;
+              actions.clearReply();
+            }
+          },
           onAppend: room.appendMessages,
           onError: (msg) => toast({ tone: 'danger', title: msg }),
           onNotice: (n) => toast({ tone: n.tone, title: n.title, body: n.body, duration: 0 }),
@@ -428,7 +437,7 @@ export default function PlayPage() {
         local && local.type === 'me' ? local.text : text,
         { ...(local && local.type === 'me' ? { messageType: 'action' } : {}), replyTo: actions.replyTo, ...(voiceOpts ? { voice: voiceOpts } : {}) }
       );
-      if (ok) actions.clearReply();
+      if (ok && !replyCleared) actions.clearReply();
       return ok;
     } finally {
       setSending(false);
@@ -599,6 +608,7 @@ export default function PlayPage() {
                     hasMore={room.hasMore}
                     loadingOlder={room.loadingOlder}
                     onLoadOlder={room.loadOlder}
+                    onRetry={room.reload}
                   />
                 </MessageActionsContext.Provider>
                 </TranslationsContext.Provider>

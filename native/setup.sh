@@ -62,16 +62,28 @@ get() { sed -n "s/^$1=//p" "$SR_HOME/settings.env" | tail -1 | sed "s/^['\"]//; 
 
 # --- PostgreSQL ---------------------------------------------------------------------------
 PGUSER_="$(get POSTGRES_USER)"; PGDB="$(get POSTGRES_DB)"
+if [ -n "$FROM" ]; then
+  # before the database is created here: a Docker problem then leaves nothing to clean up
+  echo "copying the database from the Docker install (pg_dump)..."
+  ( cd "$FROM" && docker compose exec -T postgresql sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' ) > "$SR_HOME/run/import.dump" \
+    || { rm -f "$SR_HOME/run/import.dump"; echo "pg_dump from the Docker install failed (is it running?). No database was created: fix it and run setup.sh again." >&2; exit 1; }
+fi
+# a failure from here on removes the half-made database, so setup.sh can simply be run again
+undo() {
+  "$PG/pg_ctl" -D "$DATA/pg" -m fast -w stop >/dev/null 2>&1 || true
+  rm -rf "$DATA/pg" "$SR_HOME/run/import.dump" "$SR_HOME/run/pw"
+  echo "setup failed: the new database was removed again. Fix the problem above and run setup.sh again." >&2
+}
+trap undo EXIT
 get POSTGRES_PASSWORD > "$SR_HOME/run/pw"
 "$PG/initdb" -D "$DATA/pg" -U "$PGUSER_" --pwfile="$SR_HOME/run/pw" -A scram-sha-256 -E UTF8 --locale=C.UTF-8 >"$SR_HOME/logs/initdb.log"
 rm -f "$SR_HOME/run/pw"
-printf "listen_addresses = '127.0.0.1'\nunix_socket_directories = '%s'\n" "$SR_HOME/run" >> "$DATA/pg/postgresql.conf"
+# UTC, not the host's zone initdb picked: stored times are UTC everywhere in the code
+printf "listen_addresses = '127.0.0.1'\nunix_socket_directories = '%s'\ntimezone = 'UTC'\n" "$SR_HOME/run" >> "$DATA/pg/postgresql.conf"
 "$PG/pg_ctl" -D "$DATA/pg" -l "$SR_HOME/logs/postgres.log" -o "-p $SR_PG_PORT" -w start >/dev/null
 export PGPASSWORD; PGPASSWORD="$(get POSTGRES_PASSWORD)"
 "$PG/createdb" -h 127.0.0.1 -p "$SR_PG_PORT" -U "$PGUSER_" "$PGDB"
 if [ -n "$FROM" ]; then
-  echo "copying the database from the Docker install (pg_dump)..."
-  ( cd "$FROM" && docker compose exec -T postgresql sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' ) > "$SR_HOME/run/import.dump"
   "$PG/pg_restore" -h 127.0.0.1 -p "$SR_PG_PORT" -U "$PGUSER_" -d "$PGDB" --no-owner "$SR_HOME/run/import.dump"
   rm -f "$SR_HOME/run/import.dump"
 else
@@ -107,6 +119,7 @@ if [ ! -d "$SR_HOME/web" ]; then
   else echo "note: no built frontend found; build it ((cd frontend && npm ci && npm run build), or scripts/build-frontend.sh with Docker) and copy frontend/build to $SR_HOME/web"
   fi
 fi
+trap - EXIT
 
 echo
 echo "Done. Settings: $SR_HOME/settings.env (keep it private)."

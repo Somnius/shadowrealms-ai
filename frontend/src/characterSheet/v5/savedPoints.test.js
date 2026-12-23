@@ -97,6 +97,7 @@ describe('saved points: the live rule check (same codes as the server)', () => {
     // the creation check's codes, in the forge's words
     expect(spendProblemText({ code: 'adv_dots_range', params: { name: 'Allies', dots: 7, min: 1, max: 6 } })).toBe('Allies: 1–6 dots (you have 7).');
     expect(spendProblemText({ code: 'adv_restricted', params: { name: 'Iron Gullet', clan: 'Ventrue' } })).toBe('Iron Gullet is not open to Ventrue.');
+    expect(spendProblemText({ code: 'adv_repeat', params: { name: 'Bond Resistance', max: 1 } })).toBe('Bond Resistance can be taken only once.');
     [
       'over_cap', 'adv_unknown', 'adv_repeat', 'adv_requires', 'book_not_allowed', 'catalog_error', 'loresheet_levels',
       'loresheet_restricted', 'custom_row', 'caitiff_status', 'no_saved_specialty', 'specialty_not_allowed', 'specialty_duplicate',

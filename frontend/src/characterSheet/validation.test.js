@@ -137,8 +137,14 @@ describe('validateAbilitySpread', () => {
 
   it('counts custom rows toward the column', () => {
     const ab = { ...goodAbilities(), empathy: 0 };
-    const custom = { talents: [{ dots: 1 }] };
+    const custom = { talents: [{ label: 'Carousing', dots: 1 }] };
     expect(validateAbilitySpread(ab, pools, custom)).toBeNull();
+  });
+
+  it('refuses dots on a custom row without a name: that row is not saved', () => {
+    const ab = { ...goodAbilities(), empathy: 0 };
+    expect(validateAbilitySpread(ab, pools, { talents: [{ label: ' ', dots: 1 }] })).toBe('Name each custom ability that has dots.');
+    expect(validateAbilitySpread(goodAbilities(), pools, { talents: [{ label: '', dots: 0 }] })).toBeNull();
   });
 });
 

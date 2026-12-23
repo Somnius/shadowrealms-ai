@@ -3,9 +3,9 @@ import V5CharacterCreationWizard from '../characterCreation/V5CharacterCreationW
 import fixture from '../../rules/__fixtures__/v5-catalog.json';
 import { applyV5Catalog } from '../../characterSheet/v5/rulesData';
 
-const campaigns = [{ id: 2, name: 'Blood', game_system: 'vampire', rules_edition: 'v5' }];
-const renderForge = () =>
-  render(<V5CharacterCreationWizard token="x" campaigns={campaigns} campaignId="2" onCampaignChange={() => {}} />);
+const campaigns = [{ id: 2, name: 'Blood', game_system: 'vampire', rules_edition: 'v5', created_by: 7 }];
+const renderForge = (props = {}) =>
+  render(<V5CharacterCreationWizard token="x" campaigns={campaigns} campaignId="2" onCampaignChange={() => {}} {...props} />);
 const pick = (el, value) => fireEvent.change(el, { target: { value } });
 
 beforeAll(() => applyV5Catalog(fixture));
@@ -142,13 +142,21 @@ describe('Advantages from the catalog (Forge v2 part C)', () => {
     expect(within(screen.getByLabelText('Loresheet 3')).getByRole('option', { name: /^The Bahari/ })).toBeDisabled();
   });
 
-  test('a custom row for anything the catalog lacks', () => {
-    renderForge();
+  test('a player is not offered a custom row, which the server would refuse', () => {
+    renderForge({ user: { id: 8, role: 'player' } });
+    add('Flaw');
+    expect(within(screen.getByLabelText('Flaw 1')).queryByRole('option', { name: /^Custom/ })).toBeNull();
+  });
+
+  test("the Storyteller's custom row for anything the catalog lacks asks for the reason", () => {
+    renderForge({ user: { id: 7, role: 'player' } });
     add('Flaw');
     pick(screen.getByLabelText('Flaw 1'), 'custom');
     pick(screen.getByLabelText('Flaw 1 name'), 'Hunted by a Lasombra');
     pick(screen.getByLabelText('Hunted by a Lasombra dots'), '2');
-    expect(screen.getByText(/your Storyteller has to approve it/)).toBeInTheDocument();
+    expect(screen.getByText(/give your reason under "Storyteller override"/)).toBeInTheDocument();
+    pick(screen.getByLabelText(/^Storyteller override/), 'agreed at the table');
+    expect(screen.getByLabelText(/^Storyteller override/)).toHaveValue('agreed at the table');
     expect(count()).toHaveTextContent('Flaws 2 (min 2)');
   });
 

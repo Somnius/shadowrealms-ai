@@ -1,3 +1,4 @@
+import { Component } from 'react';
 import { Badge, Modal } from '../design';
 import './sheet.css';
 import DotTrack from './characterCreation/DotTrack';
@@ -34,6 +35,31 @@ function attrPoolLabel(attrs, keys) {
   return keys.reduce((s, k) => s + (parseInt(attrs[k], 10) || 0), 0);
 }
 
+/** A sheet whose stored data has an unexpected shape shows a note instead of taking the page down. */
+class SheetErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { failed: false };
+  }
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (this.state.failed) {
+      return (
+        <p role="alert" data-testid="sheet-broken" style={{ color: 'var(--sr-bone-100)', margin: 0, lineHeight: 1.5 }}>
+          {t('sheet:broken', 'This sheet could not be shown: some of its saved data is not in the expected form. A Storyteller or an admin can repair it.')}
+        </p>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+const objectRows = (v) => (Array.isArray(v) ? v.filter((r) => r && typeof r === 'object') : []);
+
 /**
  * Read-only oWoD-style sheet (dots + sections) for viewing a sealed character — similar layout to the forge.
  * V5 sheets add the saved points block; `onChanged` reloads the sheet after a spend was applied.
@@ -57,7 +83,11 @@ export default function CharacterSheetModal({ character, gameSystem, onClose, on
   const skills = skillsRoot.skills || {};
   const knowledges = skillsRoot.knowledges || {};
   const mf = character.merits_flaws && typeof character.merits_flaws === 'object' ? character.merits_flaws : {};
-  const meritEntries = Array.isArray(mf.entries) ? mf.entries : [];
+  const meritEntries = objectRows(mf.entries);
+  const disciplineRows = objectRows(wm.disciplines);
+  const backgroundRows = objectRows(wm.backgrounds);
+  // the forge's own Ability rows: skills.custom.{talents|skills|knowledges} = [{ label, dots }]
+  const customAbilities = skillsRoot.custom && typeof skillsRoot.custom === 'object' ? skillsRoot.custom : {};
 
   const accent = gs === 'werewolf' ? 'var(--sr-ok-400)' : gs === 'mage' ? 'var(--sr-info-400)' : 'var(--sr-blood-500)';
   const theme = gs === 'werewolf' ? 'werewolf' : gs === 'mage' ? 'mage' : 'vampire';
@@ -104,7 +134,7 @@ export default function CharacterSheetModal({ character, gameSystem, onClose, on
     </div>
   );
 
-  const abilityCol = (title, list, map) => (
+  const abilityCol = (title, list, map, catKey) => (
     <div style={{ flex: '1 1 200px', minWidth: 0 }}>
       <div
         style={{
@@ -117,7 +147,12 @@ export default function CharacterSheetModal({ character, gameSystem, onClose, on
       >
         {title}
       </div>
-      {list.map(([k, label]) => (
+      {[
+        ...list.map(([k, label]) => [k, label, map[k]]),
+        ...objectRows(customAbilities[catKey])
+          .filter((r) => String(r.label || '').trim())
+          .map((r, i) => [`custom-${i}`, String(r.label).trim(), r.dots]),
+      ].map(([k, label, dots]) => (
         <div
           key={k}
           style={{
@@ -132,7 +167,7 @@ export default function CharacterSheetModal({ character, gameSystem, onClose, on
           }}
         >
           <span style={{ color: 'var(--sr-bone-300)', fontSize: '12px', flex: 1 }}>{label}</span>
-          <StaticDots value={map[k]} maxRank={5} accent={accent} />
+          <StaticDots value={dots} maxRank={5} accent={accent} />
         </div>
       ))}
     </div>
@@ -152,13 +187,14 @@ export default function CharacterSheetModal({ character, gameSystem, onClose, on
         character.campaign_name || gs === 'vampire' || isV5Sheet ? (
           <span className="sr-sheet__sub">
             {character.campaign_name ? <span>{character.campaign_name}</span> : null}
-            {ghoulOf ? <span>{t('sheet:ghoul.ghoulOf', 'Ghoul of {{domitor}}', { domitor: ghoulOf })}</span> : null}
+            {ghoulOf ? <span>{t('sheet:ghoul.ghoulOf', 'Ghoul of {{domitor}}', { domitor: String(ghoulOf) })}</span> : null}
             {gs === 'vampire' || isV5Sheet ? <Badge edition={editionLabel(character)} tone={isV5Sheet ? 'blood' : 'neutral'} /> : null}
           </span>
         ) : null
       }
     >
           <div className="sr-sheet__body" data-line={theme}>
+            <SheetErrorBoundary key={character.id}>
             <FallenNote character={character} />
             <VoiceGenderLine key={character.id} character={character} owner={owner} />
             {ghoul && isV5Sheet ? (
@@ -199,7 +235,7 @@ export default function CharacterSheetModal({ character, gameSystem, onClose, on
                 <div style={{ color: 'var(--sr-bone-100)', display: 'grid', gap: '8px', fontSize: '14px' }}>
                   {wm.clan ? (
                     <p style={{ margin: 0 }}>
-                      <strong style={{ color: 'var(--sr-arcane-300)' }}><Term id="clan" />:</strong> {wm.clan}
+                      <strong style={{ color: 'var(--sr-arcane-300)' }}><Term id="clan" />:</strong> {String(wm.clan)}
                     </p>
                   ) : null}
                   {wm.generation != null ? (
@@ -228,25 +264,25 @@ export default function CharacterSheetModal({ character, gameSystem, onClose, on
                       </span>
                     </p>
                   ) : null}
-                  {Array.isArray(wm.disciplines) && wm.disciplines.length ? (
+                  {disciplineRows.length ? (
                     <div style={{ marginTop: 8 }}>
                       <strong style={{ color: 'var(--sr-arcane-300)' }}><Term id="discipline">Disciplines</Term></strong>
                       <ul style={{ margin: '6px 0 0', paddingLeft: '1.2rem', color: 'var(--sr-bone-100)' }}>
-                        {wm.disciplines.map((d, i) => (
+                        {disciplineRows.map((d, i) => (
                           <li key={i}>
-                            {d.name} <StaticDots value={d.dots} maxRank={5} accent={accent} />
+                            {String(d.name ?? '')} <StaticDots value={d.dots} maxRank={5} accent={accent} />
                           </li>
                         ))}
                       </ul>
                     </div>
                   ) : null}
-                  {Array.isArray(wm.backgrounds) && wm.backgrounds.length ? (
+                  {backgroundRows.length ? (
                     <div style={{ marginTop: 8 }}>
                       <strong style={{ color: 'var(--sr-arcane-300)' }}><Term id="backgrounds" /></strong>
                       <ul style={{ margin: '6px 0 0', paddingLeft: '1.2rem', color: 'var(--sr-bone-100)' }}>
-                        {wm.backgrounds.map((b, i) => (
+                        {backgroundRows.map((b, i) => (
                           <li key={i}>
-                            {b.name} <StaticDots value={b.dots} maxRank={5} accent={accent} />
+                            {String(b.name ?? '')} <StaticDots value={b.dots} maxRank={5} accent={accent} />
                           </li>
                         ))}
                       </ul>
@@ -258,17 +294,17 @@ export default function CharacterSheetModal({ character, gameSystem, onClose, on
                 <div style={{ color: 'var(--sr-bone-100)', fontSize: '14px', display: 'grid', gap: 6 }}>
                   {wm.breed ? (
                     <p style={{ margin: 0 }}>
-                      <strong style={{ color: 'var(--sr-arcane-300)' }}>Breed:</strong> {wm.breed}
+                      <strong style={{ color: 'var(--sr-arcane-300)' }}>Breed:</strong> {String(wm.breed)}
                     </p>
                   ) : null}
                   {wm.auspice ? (
                     <p style={{ margin: 0 }}>
-                      <strong style={{ color: 'var(--sr-arcane-300)' }}>Auspice:</strong> {wm.auspice}
+                      <strong style={{ color: 'var(--sr-arcane-300)' }}>Auspice:</strong> {String(wm.auspice)}
                     </p>
                   ) : null}
                   {wm.tribe ? (
                     <p style={{ margin: 0 }}>
-                      <strong style={{ color: 'var(--sr-arcane-300)' }}>Tribe:</strong> {wm.tribe}
+                      <strong style={{ color: 'var(--sr-arcane-300)' }}>Tribe:</strong> {String(wm.tribe)}
                     </p>
                   ) : null}
                   {wm.rage != null ? (
@@ -283,7 +319,7 @@ export default function CharacterSheetModal({ character, gameSystem, onClose, on
                   ) : null}
                   {wm.gifts_notes ? (
                     <p style={{ margin: 0, whiteSpace: 'pre-wrap' }}>
-                      <strong style={{ color: 'var(--sr-arcane-300)' }}>{t('sheet:giftsNotes', 'Gifts / notes:')}</strong> {wm.gifts_notes}
+                      <strong style={{ color: 'var(--sr-arcane-300)' }}>{t('sheet:giftsNotes', 'Gifts / notes:')}</strong> {String(wm.gifts_notes)}
                     </p>
                   ) : null}
                 </div>
@@ -292,7 +328,7 @@ export default function CharacterSheetModal({ character, gameSystem, onClose, on
                 <div style={{ color: 'var(--sr-bone-100)', fontSize: '14px' }}>
                   {wm.tradition ? (
                     <p style={{ margin: '0 0 8px' }}>
-                      <strong style={{ color: 'var(--sr-arcane-300)' }}>Tradition:</strong> {wm.tradition}
+                      <strong style={{ color: 'var(--sr-arcane-300)' }}>Tradition:</strong> {String(wm.tradition)}
                     </p>
                   ) : null}
                   {wm.spheres && typeof wm.spheres === 'object' ? (
@@ -324,9 +360,9 @@ export default function CharacterSheetModal({ character, gameSystem, onClose, on
 
             <ResponsiveSheetBlock sectionId="view-abilities" title={<Term id="abilities" />} accent={accent}>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px' }}>
-                {abilityCol('Talents', TALENTS, talents)}
-                {abilityCol('Skills', SKILLS, skills)}
-                {abilityCol('Knowledges', KNOWLEDGES, knowledges)}
+                {abilityCol('Talents', TALENTS, talents, 'talents')}
+                {abilityCol('Skills', SKILLS, skills, 'skills')}
+                {abilityCol('Knowledges', KNOWLEDGES, knowledges, 'knowledges')}
               </div>
             </ResponsiveSheetBlock>
 
@@ -351,12 +387,12 @@ export default function CharacterSheetModal({ character, gameSystem, onClose, on
                       color: 'var(--sr-bone-100)',
                     }}
                   >
-                    <strong>{e.name}</strong> ({e.points > 0 ? '+' : ''}
-                    {e.points}){e.note ? ` — ${e.note}` : ''}
+                    <strong>{String(e.name ?? '')}</strong> ({e.points > 0 ? '+' : ''}
+                    {String(e.points ?? '')}){e.note ? ` — ${String(e.note)}` : ''}
                   </div>
                 ))}
                 {mf.notes && String(mf.notes).trim() ? (
-                  <p style={{ color: 'var(--sr-bone-300)', whiteSpace: 'pre-wrap', marginTop: 8 }}>{mf.notes}</p>
+                  <p style={{ color: 'var(--sr-bone-300)', whiteSpace: 'pre-wrap', marginTop: 8 }}>{String(mf.notes)}</p>
                 ) : null}
               </ResponsiveSheetBlock>
             ) : null}
@@ -365,6 +401,7 @@ export default function CharacterSheetModal({ character, gameSystem, onClose, on
             ) : null}
             </>
             )}
+            </SheetErrorBoundary>
           </div>
     </Modal>
   );

@@ -10,17 +10,20 @@ from urllib.parse import quote
 
 from flask import Blueprint, Response, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity
+from werkzeug.exceptions import BadRequest
 import logging
 import json
 from datetime import datetime
 from services import character_death
 from services.rules_edition import CLASSIC, V5, edition_of
 from services.classic_ghoul import CLASSIC_GHOUL_RULES_VERSION, domitor_generation, sanity_check_classic_ghoul
-from services.character_sheet_v5 import is_ghoul, sanity_check_v5, stamp_v5_meta
+from services.character_sheet_v5 import creation_shape_problems, is_ghoul, sanity_check_v5, stamp_v5_meta
 from services.creation_settings import creation_problems
 from services.language import normalize_language
 from services.saved_points import clamp_saved
+from services.strict_json import loads_stored
 from services.log_safety import safe_log_value
+from services.request_validation import RequestValidationError, image_data_url
 from services.playing_character import can_view_character_sheet, is_campaign_storyteller_or_staff
 from services.v5_catalog import load_catalog
 from services.v5_chargen import validate_creation
@@ -180,7 +183,7 @@ def _wod_meta_parse(raw):
     if isinstance(raw, dict):
         return raw
     try:
-        return json.loads(raw) if isinstance(raw, str) else {}
+        return loads_stored(raw) if isinstance(raw, str) else {}
     except json.JSONDecodeError:
         return {}
 
@@ -201,10 +204,10 @@ def _character_public_dict(row, owner_name=None, campaign_name=None):
         'id': row['id'],
         'name': row['name'],
         'system_type': row['system_type'],
-        'attributes': json.loads(row['attributes']) if row['attributes'] else {},
-        'skills': json.loads(row['skills']) if row['skills'] else {},
+        'attributes': loads_stored(row['attributes']) if row['attributes'] else {},
+        'skills': loads_stored(row['skills']) if row['skills'] else {},
         'background': row['background'],
-        'merits_flaws': json.loads(row['merits_flaws']) if row['merits_flaws'] else {},
+        'merits_flaws': loads_stored(row['merits_flaws']) if row['merits_flaws'] else {},
         'user_id': row['user_id'],
         'campaign_id': row['campaign_id'],
         'created_at': row['created_at'],
@@ -241,6 +244,20 @@ _LOCKED_PC_CONFLICT = {
     ),
     'error_code': 'single_locked_pc_conflict',
 }
+
+
+def _lock_for_checks(cursor, user_id=None, campaign_id=None):
+    """
+    Hold the owner's row and then the chronicle's (always in that order) until the commit, so two
+    requests at once can't both pass the unique-name and one-locked-character checks. NO KEY: a
+    plain FOR UPDATE would also block every insert that references those rows (chat messages).
+    """
+    if os.getenv("DATABASE_TYPE", "sqlite").lower() != "postgresql":
+        return
+    if user_id is not None:
+        cursor.execute("SELECT id FROM users WHERE id = %s FOR NO KEY UPDATE", (user_id,))
+    if campaign_id is not None:
+        cursor.execute("SELECT id FROM campaigns WHERE id = %s FOR NO KEY UPDATE", (campaign_id,))
 
 
 def _locked_pc_conflict(cursor, user_id, campaign_id, exclude_character_id=None):
@@ -458,7 +475,7 @@ def create_character():
             wm_dict = stamp_v5_meta(wm if isinstance(wm, dict) else {})
             problems = sanity_check_v5(
                 data.get('attributes'), data.get('skills'), wm_dict
-            )
+            ) or creation_shape_problems(data.get('attributes'), data.get('skills'), wm_dict)
             if problems:
                 return jsonify({
                     'error': 'Invalid V5 sheet: ' + '; '.join(problems[:10]),
@@ -524,20 +541,16 @@ def create_character():
             wm_dict['saved'] = clamp_saved(wm_dict, data.get('skills'), campaign.get('creation_settings'))
             wod_meta = json.dumps(wm_dict)
 
-        portrait_url = data.get('portrait_url')
-        if portrait_url is not None and portrait_url != '':
-            if (
-                not isinstance(portrait_url, str)
-                or len(portrait_url) > MAX_PORTRAIT_URL_LEN
-            ):
-                return jsonify({'error': 'portrait_url is invalid or too large'}), 400
-        else:
-            portrait_url = None
+        try:
+            portrait_url = image_data_url(data.get('portrait_url'), 'portrait_url', MAX_PORTRAIT_URL_LEN)
+        except RequestValidationError as ve:
+            return jsonify({'error': ve.public_message}), 400
 
         # Players' sheets are locked at creation (changes go through downtime); staff may leave one open.
         sheet_locked = bool(data.get('sheet_locked', True)) if user_role in ('admin', 'helper') else True
         is_active = bool(data.get('is_active', True))
 
+        _lock_for_checks(cursor, current_user_id, campaign_id)
         cursor.execute(
             """
             SELECT id FROM characters
@@ -617,6 +630,8 @@ def create_character():
             }
         ), 201
 
+    except BadRequest:
+        return jsonify({'error': 'The request body is not valid JSON'}), 400
     except _INTEGRITY_ERRORS as e:
         logger.exception("Error creating character (integrity): %s", e)
         return jsonify(
@@ -780,7 +795,10 @@ def _create_ghoul(current_user_id, data):
             # the server's copy of who the domitor is, for the PDF and the AI prompt
             ghoul['domitor'] = {'character_id': dom_id, 'name': domitor.get('name'), 'clan': dom_meta.get('clan')}
             wm_dict['ghoul'] = ghoul
-            problems = sanity_check_v5(data.get('attributes'), data.get('skills'), wm_dict)
+            problems = (
+                sanity_check_v5(data.get('attributes'), data.get('skills'), wm_dict)
+                or creation_shape_problems(data.get('attributes'), data.get('skills'), wm_dict)
+            )
             if problems:
                 return jsonify({
                     'error': 'Invalid V5 sheet: ' + '; '.join(problems[:10]),
@@ -800,13 +818,12 @@ def _create_ghoul(current_user_id, data):
             wm_dict['creation'] = _creation_record(found, status, override_reason, current_user_id,
                                                    GHOUL_RULES_VERSION)
 
-        portrait_url = data.get('portrait_url')
-        if portrait_url is not None and portrait_url != '':
-            if not isinstance(portrait_url, str) or len(portrait_url) > MAX_PORTRAIT_URL_LEN:
-                return jsonify({'error': 'portrait_url is invalid or too large'}), 400
-        else:
-            portrait_url = None
+        try:
+            portrait_url = image_data_url(data.get('portrait_url'), 'portrait_url', MAX_PORTRAIT_URL_LEN)
+        except RequestValidationError as ve:
+            return jsonify({'error': ve.public_message}), 400
 
+        _lock_for_checks(cursor, owner_id)
         cursor.execute(
             "SELECT id FROM characters WHERE name = %s AND user_id = %s AND campaign_id IS NULL",
             (name, owner_id),
@@ -983,6 +1000,8 @@ def create_character_downtime_request(character_id):
         return jsonify(
             {'message': 'Request submitted', 'id': rid}
         ), 201
+    except BadRequest:
+        return jsonify({'error': 'The request body is not valid JSON'}), 400
     except Exception as e:
         logger.error(f"create_character_downtime_request: {e}")
         return jsonify({'error': 'Failed to submit request'}), 500
@@ -1205,6 +1224,7 @@ def update_character(character_id):
 
         if 'name' in data and data['name'] != character['name']:
             # Check if name is already taken in this campaign
+            _lock_for_checks(cursor, campaign_id=character['campaign_id'])
             cursor.execute("""
                 SELECT id FROM characters 
                 WHERE name = %s AND campaign_id = %s AND id != %s
@@ -1241,15 +1261,12 @@ def update_character(character_id):
             params.append(data['voice_override'] or None)
 
         if 'portrait_url' in data:
-            pu = data['portrait_url']
-            if pu is not None and pu != '':
-                if not isinstance(pu, str) or len(pu) > MAX_PORTRAIT_URL_LEN:
-                    return jsonify({'error': 'portrait_url is invalid or too large'}), 400
-                updates.append("portrait_url = %s")
-                params.append(pu)
-            else:
-                updates.append("portrait_url = %s")
-                params.append(None)
+            try:
+                pu = image_data_url(data['portrait_url'], 'portrait_url', MAX_PORTRAIT_URL_LEN)
+            except RequestValidationError as ve:
+                return jsonify({'error': ve.public_message}), 400
+            updates.append("portrait_url = %s")
+            params.append(pu)
 
         if current_user['role'] in ('admin', 'helper'):
             if 'sheet_locked' in data:
@@ -1332,6 +1349,8 @@ def update_character(character_id):
         # Return updated character
         return get_character(character_id)
         
+    except BadRequest:
+        return jsonify({'error': 'The request body is not valid JSON'}), 400
     except Exception as e:
         logger.error(f"Error updating character {safe_log_value(character_id)}: {safe_log_value(e)}")
         return jsonify({'error': 'Failed to update character'}), 500
@@ -1356,16 +1375,21 @@ def delete_character(character_id):
         if not current_user:
             return jsonify({'error': 'User not found'}), 404
         
-        # Get character
-        cursor.execute("SELECT * FROM characters WHERE id = %s", (character_id,))
+        # Get character (locked, so a kill in progress is seen below)
+        lock = " FOR UPDATE" if os.getenv("DATABASE_TYPE", "sqlite").lower() == "postgresql" else ""
+        cursor.execute(f"SELECT * FROM characters WHERE id = %s{lock}", (character_id,))
         character = cursor.fetchone()
         
         if not character:
             return jsonify({'error': 'Character not found'}), 404
         
         # Check permissions
-        if current_user['role'] not in ['admin', 'helper'] and int(character['user_id']) != int(current_user_id):
+        staff = current_user['role'] in ('admin', 'helper')
+        if not staff and int(character['user_id']) != int(current_user_id):
             return jsonify({'error': 'Access denied'}), 403
+        # The kill record goes with the character, and only an admin revive undoes a death.
+        if not staff and character_death.death_of(cursor, character_id):
+            return jsonify({'error': 'This character has fallen', 'error_code': 'character_fallen'}), 409
         
         cursor.execute(
             "UPDATE users SET active_character_id = NULL WHERE active_character_id = %s",
@@ -1482,6 +1506,7 @@ def assign_character_to_chronicle(character_id):
                     'problems': not_allowed,
                 }), 400
 
+        _lock_for_checks(cursor, owner_id, campaign_id)
         cursor.execute(
             "SELECT id FROM characters WHERE name = %s AND campaign_id = %s",
             (character['name'], campaign_id),

@@ -93,6 +93,7 @@ function buildCustomSkillsPayload(customAbilities) {
 export default function CharacterCreationWizard({
   token,
   campaigns,
+  user,
   onDone,
   onCancel,
   showError,
@@ -346,6 +347,11 @@ export default function CharacterCreationWizard({
       if (bgSum < BACKGROUND_DOTS) {
         advMsgs.push(t('wizard:classic.error.backgrounds', 'Place all {{n}} Background dots.', { n: BACKGROUND_DOTS }));
       }
+      // rows without a name are left out of the saved sheet, so their dots would be lost
+      const unnamed = (r) => (parseInt(r.dots, 10) || 0) > 0 && !String(r.name || '').trim();
+      if (disciplines.some(unnamed) || backgrounds.some(unnamed)) {
+        advMsgs.push(t('wizard:classic.error.unnamedRow', 'Name every Discipline and Background row that has dots.'));
+      }
       if (advMsgs.length) err[SHEET_SECTION_IDS.advantages] = advMsgs.join(' ');
     }
 
@@ -437,6 +443,7 @@ export default function CharacterCreationWizard({
         token={token}
         campaigns={eligible}
         campaignId={campaignId}
+        user={user}
         onCampaignChange={setCampaignId}
         onDone={onDone}
         onCancel={onCancel}

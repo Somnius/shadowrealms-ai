@@ -4,7 +4,7 @@
  */
 import { render, screen, waitFor, within } from '@testing-library/react';
 import setupUser from '../../../design/testing/setupUser';
-import { DesignProvider } from '../../../design';
+import { DesignProvider, ToastProvider } from '../../../design';
 import ChronicleSoFarPanel from '../ChronicleSoFarPanel';
 import ChronicleSoFarSettings from '../ChronicleSoFarSettings';
 import WriterHealthPanel from '../WriterHealthPanel';
@@ -123,10 +123,11 @@ test('archives list names, sizes and nights, and downloads both files', async ()
     nights: 5, nights_written: 4, created_at: '2026-10-10T12:00:00',
   }] } });
   mockDownload.mockResolvedValue({ ok: false, status: 410 });
-  wrap(<ChronicleArchivesPanel admin />);
+  wrap(<ToastProvider><ChronicleArchivesPanel admin /></ToastProvider>);
   expect(await screen.findByText(/Storyteller lef · deleted .* by siteadmin · 2 KB · 4 of 5 nights written/)).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Minutes' }));
   expect(mockDownload).toHaveBeenCalledWith('/chronicle-archives/4/minutes', 'Athens — minutes.md');
+  expect(await screen.findByText('The archive files are no longer on the server.')).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Transcript' }));
   expect(mockDownload).toHaveBeenLastCalledWith('/chronicle-archives/4/transcript', 'Athens — transcript.md');
 });

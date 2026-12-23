@@ -107,7 +107,7 @@ def test_storyteller_deletes_chronicle_recordings(api, speech):  # noqa: F811
     assert api("DELETE", "/api/campaigns/10/voice-clips", 3).status_code == 403  # a player
     assert api("DELETE", "/api/campaigns/10/voice-clips", 4).status_code == 404  # not a member
     r = api("DELETE", "/api/campaigns/10/voice-clips", 2)
-    assert r.status_code == 200 and r.get_json() == {"deleted": 1}
+    assert r.status_code == 200 and r.get_json() == {"deleted": 1, "pending": 0}
     assert speech["deleted"] == ["a" * 32]
     m = api.raw.execute("SELECT content, clip_id, source FROM messages WHERE id = 1").fetchone()
     assert m[0] == "Good evening" and m[1] is None and m[2] == "voice"

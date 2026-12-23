@@ -57,9 +57,12 @@ def _get_pool():
             import psycopg2.extras
             from psycopg2.pool import ThreadedConnectionPool
 
+            maxconn = max(1, int(os.getenv("AUTH_DB_POOL_MAX", "8")))
+            # psycopg2 closes a returned connection once it holds minconn idle ones, so with 0
+            # every request would open its own.
             _pool = ThreadedConnectionPool(
-                0,
-                int(os.getenv("AUTH_DB_POOL_MAX", "8")),
+                min(2, maxconn),
+                maxconn,
                 dbname=os.getenv("DATABASE_NAME") or os.getenv("POSTGRES_DB", "shadowrealms_db"),
                 user=os.getenv("DATABASE_USER") or os.getenv("POSTGRES_USER", "shadowrealms"),
                 password=os.getenv("DATABASE_PASSWORD") or os.getenv("POSTGRES_PASSWORD", ""),
@@ -82,6 +85,14 @@ def _conn():
     try:
         pool = _get_pool()
         conn = pool.getconn()
+        # Kept connections die when PostgreSQL restarts: swap a dead one for a fresh one.
+        for _ in range(pool.maxconn):
+            try:
+                conn.cursor().execute("SELECT 1")
+                break
+            except psycopg2.Error:
+                pool.putconn(conn, close=True)
+                conn = pool.getconn()
     except PoolError:
         pool = None
         from database import get_db
@@ -155,7 +166,11 @@ def revoke_jti(user_id: int, jti: str, exp_ts: Optional[int]) -> None:
             "ON CONFLICT (jti) DO NOTHING",
             (jti, user_id, expires),
         )
-        cur.execute("DELETE FROM auth_revoked_tokens WHERE expires_at < NOW() - INTERVAL '1 hour'")
+        # expires_at is naive UTC; plain NOW() would be read in the session's time zone and
+        # delete the row just written wherever that zone is ahead of UTC.
+        cur.execute(
+            "DELETE FROM auth_revoked_tokens WHERE expires_at < (NOW() AT TIME ZONE 'UTC') - INTERVAL '1 hour'"
+        )
 
 
 def bump_token_version(user_id: int) -> int:
@@ -199,11 +214,17 @@ def session_max_days() -> int:
         return 30
 
 
-def issue_tokens(user: dict, family_id: Optional[str] = None, auth_time: Optional[int] = None) -> dict:
+def _lock_family(cur, family_id) -> None:
+    """Serialise refresh, logout and reuse detection of one login chain until the transaction ends."""
+    cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (str(family_id or ""),))
+
+
+def issue_tokens(user: dict, family_id: Optional[str] = None, auth_time: Optional[int] = None) -> Optional[dict]:
     """
     New access + refresh token for `user` ({id, username, role, token_version}). A new login
     starts a new family; a refresh continues the family and keeps the original auth_time so the
-    session can't be extended past JWT_SESSION_MAX_DAYS.
+    session can't be extended past JWT_SESSION_MAX_DAYS. Returns None when the family to
+    continue was revoked in the meantime (a logout that crossed the refresh).
     """
     from flask_jwt_extended import create_access_token, create_refresh_token, decode_token
 
@@ -211,6 +232,7 @@ def issue_tokens(user: dict, family_id: Optional[str] = None, auth_time: Optiona
     tv = int(user.get("token_version") or 0)
     now = int(datetime.now(timezone.utc).timestamp())
     auth_time = int(auth_time or now)
+    continued = bool(family_id)
     family_id = family_id or uuid.uuid4().hex
     access = create_access_token(
         identity=str(uid),
@@ -228,13 +250,24 @@ def issue_tokens(user: dict, family_id: Optional[str] = None, auth_time: Optiona
     if _is_pg():
         with _conn() as conn:
             cur = conn.cursor()
+            if continued:
+                _lock_family(cur, family_id)
+                cur.execute(
+                    "SELECT 1 FROM auth_refresh_tokens WHERE family_id = %s AND revoked_at IS NOT NULL LIMIT 1",
+                    (family_id,),
+                )
+                if cur.fetchone():
+                    return None
             cur.execute(
                 "INSERT INTO auth_refresh_tokens (jti, user_id, family_id, expires_at) VALUES (%s, %s, %s, %s)",
                 (rclaims["jti"], uid, family_id,
                  datetime.fromtimestamp(rclaims["exp"], tz=timezone.utc).replace(tzinfo=None)),
             )
             if random.random() < 0.05:
-                cur.execute("DELETE FROM auth_refresh_tokens WHERE expires_at < NOW() - INTERVAL '1 day'")
+                cur.execute(
+                    "DELETE FROM auth_refresh_tokens "
+                    "WHERE expires_at < (NOW() AT TIME ZONE 'UTC') - INTERVAL '1 day'"
+                )
     return {
         "access_token": access,
         "refresh_token": refresh,
@@ -246,11 +279,19 @@ def issue_tokens(user: dict, family_id: Optional[str] = None, auth_time: Optiona
 def consume_refresh(claims: dict) -> Tuple[str, Optional[dict]]:
     """
     Mark a presented refresh token used. Returns ("ok", user_row) or (reason, None) with
-    reason in {"unknown", "reuse", "revoked", "user"}. Reuse revokes the whole family.
+    reason in {"unknown", "reuse", "revoked", "user", "expired"}. Reuse revokes the whole family.
     """
     jti = claims.get("jti")
+    # The token's own lifetime never drops below 60 s, so the session limit is checked here.
+    try:
+        auth_time = int(claims.get("auth_time") or 0)
+    except (TypeError, ValueError):
+        auth_time = 0
+    if auth_time and datetime.now(timezone.utc).timestamp() >= auth_time + session_max_days() * 86400:
+        return "expired", None
     with _conn() as conn:
         cur = conn.cursor()
+        _lock_family(cur, claims.get("fam"))
         cur.execute(
             "SELECT user_id, family_id, used_at, revoked_at FROM auth_refresh_tokens WHERE jti = %s FOR UPDATE",
             (jti,),
@@ -281,7 +322,9 @@ def revoke_family(family_id: Optional[str]) -> None:
     if not family_id or not _is_pg():
         return
     with _conn() as conn:
-        conn.cursor().execute(
+        cur = conn.cursor()
+        _lock_family(cur, family_id)
+        cur.execute(
             "UPDATE auth_refresh_tokens SET revoked_at = NOW() WHERE family_id = %s AND revoked_at IS NULL",
             (family_id,),
         )

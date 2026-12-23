@@ -55,6 +55,8 @@ export function getCurrentToken() {
 /**
  * While `promise` runs (e.g. a password change, which revokes the current token and returns a new
  * one), 401s from requests that were already in flight wait for it instead of ending the session.
+ * The request inside `promise` itself must be sent with ownsTransition, or its own 401 would wait
+ * for itself.
  */
 export function holdSession(promise) {
   const p = Promise.resolve(promise).catch(() => null);
@@ -217,7 +219,7 @@ export async function authFetch(url, init = {}) {
 async function recover(url, init, res, sent, attempt) {
   const { status } = res;
   if (status === 401) {
-    if (transition) await transition;
+    if (transition && !init.ownsTransition) await transition;
     const body = await peekJson(res);
     const code = body && body.code;
     // Sent with a token that has since been replaced (refresh, password change): retry once with the new one.
@@ -256,7 +258,7 @@ async function recover(url, init, res, sent, attempt) {
   return res;
 }
 
-export async function apiFetch(token, path, { method = 'GET', body, headers, signal } = {}) {
+export async function apiFetch(token, path, { method = 'GET', body, headers, signal, ownsTransition } = {}) {
   const h = { ...(headers || {}) };
   if (token) h.Authorization = `Bearer ${token}`;
   let payload;
@@ -266,7 +268,7 @@ export async function apiFetch(token, path, { method = 'GET', body, headers, sig
   }
   let res;
   try {
-    res = await authFetch(`${API_URL}${path}`, { method, headers: h, body: payload, signal, credentials: 'same-origin' });
+    res = await authFetch(`${API_URL}${path}`, { method, headers: h, body: payload, signal, credentials: 'same-origin', ...(ownsTransition ? { ownsTransition: true } : {}) });
   } catch (e) {
     if (e && e.name === 'AbortError') throw e;
     return { ok: false, status: 0, data: { error: t('common:error.network', 'Network error: the server could not be reached.') } };
@@ -292,6 +294,10 @@ export async function apiFetch(token, path, { method = 'GET', body, headers, sig
 /** Server error text, joined with a contact hint when the API sends one. */
 export function errorText(data, fallback) {
   if (!data) return fallback;
+  if (data.error_code === 'character_suspended') {
+    // backend/services/play_suspension.py; message is what staff wrote for the player
+    return [t('common:error.characterSuspended', 'The Storyteller or site staff have put this character on hold.'), data.message].filter(Boolean).join(' ');
+  }
   const parts = [data.message || data.error, data.contact_hint].filter(Boolean);
   return parts.length ? parts.join(' ') : fallback;
 }
@@ -328,7 +334,7 @@ export function authErrorText(data, fallback) {
   if (pw) return pw;
   if (code === 'INVALID_CREDENTIALS') return t('auth:error.credentials', 'Wrong username or password.');
   if (code === 'ACCOUNT_DISABLED') return t('auth:error.disabled', 'This account is disabled. Contact an administrator.');
-  if (code === 'ALREADY_REGISTERED') return t('auth:error.taken', 'That username or email is already registered.');
+  if (code === 'ALREADY_REGISTERED' || code === 'USERNAME_TAKEN' || code === 'EMAIL_TAKEN') return t('auth:error.taken', 'That username or email is already registered.');
   if (code === 'USERNAME_INVALID') return t('auth:error.username', 'Username must be 3–150 characters, without spaces.');
   if (code === 'INVALID_INVITE') return t('auth:error.invite', 'Invalid invite code. This attempt has been recorded; ask an admin for a valid code.');
   if (code === 'EMAIL_INVALID') return t('auth:error.email', 'Enter a valid email address.');

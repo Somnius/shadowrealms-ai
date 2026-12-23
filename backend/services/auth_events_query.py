@@ -19,6 +19,7 @@ AUTH_EVENT_TYPES = (
     'login_failed',
     'login_blocked',
     'login_disabled',
+    'ban_expired',
     'lockout',
     'logout',
     'logout_all',

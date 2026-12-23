@@ -41,6 +41,7 @@
       "confirm": "Delete recordings",
       "cancel": "Keep them",
       "done": "Deleted {{count}} recordings.",
+      "pending": "Files still on the server because the speech service is not answering: {{count}}. Nobody can play them, and the daily clean-up deletes them.",
       "failed": "Could not delete the recordings."
     }
   },

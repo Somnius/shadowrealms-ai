@@ -103,10 +103,14 @@ class LMStudioProvider(LLMProvider):
         )
         self.timeout = int(config.get('LM_STUDIO_TIMEOUT', 120) or 120)
     
+    def _auth_headers(self) -> Dict[str, str]:
+        key = (self.api_key or '').strip()
+        return {'Authorization': f'Bearer {key}'} if key else {}
+    
     def is_available(self) -> bool:
         """Check if LM Studio is available"""
         try:
-            response = requests.get(f"{self.base_url}/v1/models", timeout=5)
+            response = requests.get(f"{self.base_url}/v1/models", headers=self._auth_headers(), timeout=5)
             return response.status_code == 200
         except Exception as e:
             logger.warning(f"LM Studio not available: {e}")
@@ -115,7 +119,7 @@ class LMStudioProvider(LLMProvider):
     def get_model_info(self) -> Dict[str, Any]:
         """Get LM Studio model information"""
         try:
-            response = requests.get(f"{self.base_url}/v1/models", timeout=self.timeout)
+            response = requests.get(f"{self.base_url}/v1/models", headers=self._auth_headers(), timeout=self.timeout)
             if response.status_code == 200:
                 models = response.json()
                 return {
@@ -338,7 +342,11 @@ class LLMService:
         user_id = context.get('user_id')
         
         # Augment prompt with relevant context
-        if campaign_id:
+        if campaign_id and 'query_embedding' in context and context['query_embedding'] is None:
+            # The caller already tried the embedder and it failed: don't wait for it again.
+            augmented_prompt = prompt
+            logger.info("Query embedding unavailable, using original prompt")
+        elif campaign_id:
             augmented_prompt = self.rag_service.augment_prompt(
                 prompt, campaign_id, user_id, rules_edition=context.get('rules_edition'),
                 max_tokens=context.get('rag_budget_tokens'),

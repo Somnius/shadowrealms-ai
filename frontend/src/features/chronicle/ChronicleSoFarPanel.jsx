@@ -178,6 +178,9 @@ const LANG_NAMES = () => ({ el: t('chronicle:soFar.langEl', 'Ελληνικά'),
 function EditCopy({ api, id, edit, toast, onChanged }) {
   const [text, setText] = useState(null);
   const [busy, setBusy] = useState('');
+  // the digest the text in the box stands on, sent back with the save: a story written again
+  // while the box was open then still shows as newer
+  const base = useRef(null);
 
   const open = async () => {
     setBusy('open');
@@ -187,6 +190,7 @@ function EditCopy({ api, id, edit, toast, onChanged }) {
       toast({ tone: 'danger', title: t('chronicle:soFar.editLoadFailed', 'Could not open the story for editing.') });
       return;
     }
+    base.current = r.data.base || null;
     setText(r.data.markdown || '');
   };
 
@@ -202,6 +206,7 @@ function EditCopy({ api, id, edit, toast, onChanged }) {
       return;
     }
     toast({ tone: 'ok', title: okText });
+    base.current = (r.data && r.data.base) || null;
     if (method === 'DELETE' && text != null) setText(r.data.markdown || '');
     else if (method === 'PUT' && !(body && body.keep)) setText(null);
     onChanged();
@@ -234,7 +239,7 @@ function EditCopy({ api, id, edit, toast, onChanged }) {
           className="sr-form"
           onSubmit={(e) => {
             e.preventDefault();
-            if (text.trim()) send('PUT', { markdown: text }, t('chronicle:soFar.editSaved', 'Your edit is saved.'));
+            if (text.trim()) send('PUT', { markdown: text, ...(base.current ? { base: base.current } : {}) }, t('chronicle:soFar.editSaved', 'Your edit is saved.'));
           }}
         >
           <Textarea

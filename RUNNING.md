@@ -20,7 +20,7 @@ The commands are the same for both. Stop one before starting the other when they
 It does, in order:
 
 1. The AI side:
-   - **With the local gate** (`LOCAL_GATE_SESSION` set in `.env`, see [docs/AI_SYSTEMS.md](docs/AI_SYSTEMS.md#local-gate-llama-swap-behind-opencode-local-gate-033)), nothing is preloaded: llama-swap loads each model on its first request and stops it after a few idle minutes. The script only checks that the gate answers.
+   - **With the local gate** (`LOCAL_GATE_SESSION` set in `.env`, or in `settings.env` on the native install, see [docs/AI_SYSTEMS.md](docs/AI_SYSTEMS.md#local-gate-llama-swap-behind-opencode-local-gate-033)), nothing is preloaded: llama-swap loads each model on its first request and stops it after a few idle minutes. The script only checks that the gate answers.
    - **With LM Studio**, it starts the LM Studio server and loads `llama-krikri-8b-instruct` (32768 context) and `text-embedding-bge-m3`, unless they are already loaded. Use `./site.sh start --no-ai` to skip this, or `KRIKRI_CONTEXT=16384 ./site.sh start` on a smaller card.
 2. Starts Docker if it is not running.
 3. Starts every container: nginx, backend, PostgreSQL, Redis, ChromaDB, monitoring, and the speech container when `SPEECH_SECRET` is set in `.env`.
@@ -37,13 +37,14 @@ When it ends with `Site: http://localhost/ -> 200, backend v…` the site is up.
 | `./site.sh stop` | Stop all containers. Nothing is deleted: the database and files stay in the Docker volumes and `data/`. |
 | `./site.sh restart` | Stop, then start. |
 | `./site.sh status` | The containers, the site's answer and the version, the AI servers, and the autostart setting. It does not wake Docker if Docker is off. |
+| `./site.sh update` | Native install, after pulling new code: updates the runtime, builds the frontend and restarts. |
 | `./site.sh logs` | Follow the logs of every container. `./site.sh logs backend` for one. Ctrl+C to leave. |
 | `./site.sh autostart off` | The containers start only with `./site.sh start` (or the window below), never on their own. |
 | `./site.sh autostart on` | The containers come back whenever Docker starts (the default). |
 | `./site.sh gui` | A small window (zenity) with Start, Stop, Restart, Status, Open site and the autostart switch. |
 | `./site.sh install-launcher` | Adds "ShadowRealms" to the app launcher; it opens the window. |
 
-`./docker-up.sh` still works: it only runs `docker compose up -d` (extra arguments pass through, e.g. `--build`).
+`./docker-up.sh` still works: it creates the `data/` folders and runs `docker compose up -d` (extra arguments pass through, e.g. `--build`).
 
 ## Autostart
 
@@ -59,7 +60,10 @@ The switch saves `SR_RESTART` in `.env` and applies it to the existing container
 - **502 Bad Gateway:** nginx is up but the backend isn't answering yet. Wait for `./site.sh start` to finish, or check `./site.sh logs backend`.
 - **No answer at all:** Docker or nginx is down. Run `./site.sh status`, then `./site.sh start`.
 - **The site loads but the Storyteller doesn't answer:** the AI server is down. Run `./site.sh status`: with the local gate, `systemctl --user start llama-swap oc-gate`; with LM Studio, the model may not be loaded. In a chronicle chat, `/ai health` checks the AI servers and ChromaDB. The first message after a while can take ~30 s while the model loads.
-- **After a code update:** `./scripts/build-frontend.sh` for the frontend, and `docker compose up -d --force-recreate backend` for the backend.
+- **After a code update:**
+  - Native: `./site.sh update`. It runs `native/build.sh` (only what changed is installed), builds the frontend with `npm` into `~/.local/share/shadowrealms/web` and restarts. If the runtime or the frontend doesn't build, the site keeps running with the old frontend.
+  - Docker: `./scripts/build-frontend.sh` for the frontend, and `docker compose up -d --build --force-recreate backend` for the backend. Don't run these on a native install: they start containers beside it.
+- **`data/` belongs to root (Docker):** Docker made the folders itself, on a first start with plain `docker compose up`. Backups and the voices then fail with "permission denied". Once: `sudo chown "$USER": data && sudo mkdir -p data/backups data/voice/cache && sudo chown "$USER": data/backups && sudo chown -R 1000:1000 data/voice/cache`.
 
 ## Starting at boot instead
 

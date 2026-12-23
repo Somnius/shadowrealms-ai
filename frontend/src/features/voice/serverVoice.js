@@ -182,6 +182,7 @@ export function serverEngine({ api, getAudio, getSettings, fallback, onFallback 
     speak(item, done, onPart) {
       let cancelled = false;
       let finished = false;
+      let handedOver = false; // an undecodable file fires 'error' and rejects play(): one hand-over
       const el = getAudio();
       let lastText = null; // the chunk last played, to find where the phone goes on from
       const finish = () => {
@@ -191,11 +192,16 @@ export function serverEngine({ api, getAudio, getSettings, fallback, onFallback 
         done();
       };
       const viaPhone = (err, from = 0) => {
-        if (cancelled || finished) return;
+        if (cancelled || finished || handedOver) return;
         // a recap that changed while it was read (0.27): stop quietly, no phone voice, no notice
         if (err && err.message === 'recap_changed') {
           finish();
           return;
+        }
+        handedOver = true;
+        if (el) {
+          el.onended = null;
+          el.onerror = null;
         }
         if (onFallback) onFallback(err);
         // the phone goes on from the same chunks the server used (original or translation), after
@@ -206,7 +212,8 @@ export function serverEngine({ api, getAudio, getSettings, fallback, onFallback 
           const at = src.findIndex((p) => p.text === lastText);
           if (at >= 0) start = at + 1;
         }
-        const rest = src ? { ...item, parts: src.slice(start) } : item;
+        // noServer: the phone must not hand the line back here when it has no voice either
+        const rest = src ? { ...item, parts: src.slice(start), noServer: true } : { ...item, noServer: true };
         if (fallback) fallback.speak(rest, finish, onPart);
         else finish();
       };

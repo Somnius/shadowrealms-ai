@@ -67,7 +67,14 @@ browser --https--> DietPi nginx (10.0.0.10, TLS, HSTS)  --http--> nginx on this 
   answer is `429 {"code": "LOGIN_LOCKED", "retry_after": <s>}` with a `Retry-After` header and
   the password is not checked at all. The account-wide rule is the trade-off OWASP describes:
   it slows distributed guessing, and someone hammering a username can keep that user out for at
-  most 15 minutes at a time (unlock below).
+  most 15 minutes at a time (unlock below). It doesn't apply to addresses the user signed in from
+  before, nor to a password change, which needs a valid session.
+- Usernames are 3-150 characters without spaces and unique whatever the letter case (Greek final sigma included), emails too; the
+  same rules (`services/account_identity.py`) hold at registration and in both user-edit routes. The
+  name and email of the archive account are reserved. Only admins edit other people's accounts.
+- A temporary site ban ends by itself: the first sign-in after `ban_until` (or an admin opening the
+  user list) switches the account back on. Permanent bans and accounts deactivated by an admin stay
+  off until an admin lifts them.
 - Invite codes: checked and claimed atomically (file lock on `backend/invites.json`, safe across
   gunicorn workers); a registration that fails afterwards gives the slot back. Wrong codes count
   towards the invite rule above and are logged; the admin alert email is sent as before.
@@ -89,17 +96,18 @@ browser --https--> DietPi nginx (10.0.0.10, TLS, HSTS)  --http--> nginx on this 
 
 - **Access token**: a JWT (HS256, `JWT_SECRET_KEY`, at least 32 characters or the server refuses
   to start in production) returned in the JSON body and sent as `Authorization: Bearer`.
-  Lifetime `JWT_ACCESS_TOKEN_MINUTES`: 30 by default in code; docker-compose still defaults to **360**;
-  the frontend now refreshes tokens (see "Frontend changes"), so it can be set to 30.
+  Lifetime `JWT_ACCESS_TOKEN_MINUTES`: 30 by default; the frontend refreshes expired tokens
+  (see "Frontend changes").
 - **Refresh token**: only in an `HttpOnly`, `SameSite=Strict` cookie `srai_refresh` with
   `Path=/api/auth` (`Secure` when the request came over https; `AUTH_COOKIE_SECURE=true|false`
   forces it). JavaScript can't read it, so an XSS can't steal a long-lived credential.
   Lifetime `JWT_REFRESH_TOKEN_DAYS` (14), and a login can't be stretched past
-  `JWT_SESSION_MAX_DAYS` (30) of rotations.
+  `JWT_SESSION_MAX_DAYS` (30) of rotations; after that `/api/auth/refresh` answers 401.
 - **Rotation with reuse detection**: `POST /api/auth/refresh` (JSON request, cookie) marks the
   presented refresh token used and returns a new access token plus a new cookie. Presenting an
   already used refresh token again means it was copied: the whole chain of that login is revoked
-  and logged as `refresh_reuse`. The endpoint needs `Content-Type: application/json`, which a
+  and logged as `refresh_reuse`. A chain that a logout revoked while a refresh was running gets no
+  new token. The endpoint needs `Content-Type: application/json`, which a
   cross-site form can't send without a CORS preflight; with `SameSite=Strict` this is CSRF-safe.
 - **Revocation** (checked on every authenticated request through Flask-JWT-Extended's
   `token_in_blocklist_loader`, one indexed query over a small per-process connection pool):
@@ -193,7 +201,8 @@ A breach returns `429 {"error": "...", "code": "RATE_LIMITED", "retry_after": <s
   helpers who are members of the chronicle read and export it (only the Storyteller and admins start a run); players get 403 and outsiders 404.
   Lines given to the model never hold usernames. The player view (`?view=player`) has no
   Storyteller keys, no message ids, and checks rooms again when it is read.
-- **The Storyteller's memory (0.29).** Every AI Storyteller reply's system prompt holds a block from the chronicle so far in the Storyteller view, hidden-roll notes and Storyteller-only paragraphs included (`services/chronicle_memory.py`). The system prompt is never sent to players (`/ai context`, which shows it, is admin-only and returns it as a private notice that is never saved to the room), and the block is headed as private memory never to be quoted or listed to players. The remaining risk is a jailbreak of the model; it is the same as for everything else in the prompt (NPC secrets, hidden rolls already in the room history) and `IN_WORLD_RULE` covers it. The Storyteller can turn it off per chronicle.
+- **The Storyteller's memory (0.29).** Every AI Storyteller reply's system prompt holds a block from the chronicle so far in the Storyteller view, hidden-roll notes and Storyteller-only paragraphs included (`services/chronicle_memory.py`). The system prompt is never sent to players (`/ai context`, which shows it, is admin-only and returns it as a private notice that is never saved to the room), and the block is headed as private memory never to be quoted or listed to players. The remaining risk is a jailbreak of the model; it is the same as for everything else in the prompt (NPC secrets) and `IN_WORLD_RULE` covers it. Hidden rolls in the room are not part of that: they are left out of the room history and the message memory a reply is built from, because the prompt tells the model to narrate roll results it sees. The Storyteller can turn it off per chronicle.
+- **The AI routes follow the room rules.** `POST /api/ai/chat` and the member commands of `POST /api/ai/slash` (`/ai explain`) answer 403 `location_closed` for a closed room unless the caller is an admin, a helper or the Storyteller, and 404 for a room that is not an active room of the chronicle. `GET /api/ai/memory/:campaign` (every exchange with the Storyteller, all rooms) is for the chronicle's creator and site admins only; everyone else gets 404. `GET /api/ai/health`, `GET /api/ai/llm/status` and `POST /api/ai/llm/test` are for site admins; the 503 of the AI routes says which service is down without addresses or model names.
 - **Archive on delete holds hidden rolls.** Deleting a chronicle first writes
   `data/chronicle_archive/<id>-<name>-<time>/` (`minutes.md`, `transcript.md` with every room and
   hidden rolls marked) and a `chronicle_archives` row; if that fails, nothing is deleted. The folder
@@ -209,7 +218,8 @@ A breach returns `429 {"error": "...", "code": "RATE_LIMITED", "retry_after": <s
 `DELETE /<book_id>`. Until v0.10 every endpoint there only needed a login, so any player could
 start `/process` (re-imported a PDF and duplicated its chunks) or read book text through
 `/search` and `/context`. Those endpoints are gone; books are imported outside the app. The
-campaign context endpoint (`POST /api/campaigns/<id>/context`, members) leaves rule books out.
+campaign context endpoint (`POST /api/campaigns/<id>/context`, Storyteller, admins and member helpers) leaves
+rule books out.
 The Storyteller still quotes short rule-book passages in its replies, which is the point.
 
 ## Dice integrity
@@ -224,12 +234,30 @@ The Storyteller still quotes short rule-book passages in its replies, which is t
 - Admin-posted markers (the admin-only `/ai roll` flow) must pass the marker key whitelist and
   get their timing clamped (`duration_ms` ≤ 8000, `started_at_ms` within ±60 s of server time),
   so a marker can't hold every client's dice overlay open or replay an old roll as new.
-- Hidden rolls (`dice_*_hidden`) are returned only to admins, helpers and the storyteller.
+- Hidden rolls (`dice_*_hidden`) are returned only to admins, helpers and the storyteller; the
+  unread marker (`read-state`) skips them for everyone else.
+- `POST /api/campaigns/<c>/locations/<l>` takes `message_type` `ic`, `ooc` or `action`; `system` (a line shown without
+  an author) only from site admins. A player's line is at most 8000 characters, a saved
+  Storyteller reply 32000 (400 `message_too_long`), and a Storyteller line keeps no character id.
+- Deleted rooms (`locations.is_active` false) answer 404 for reading, posting and read state.
+- Uploaded portraits and avatars in chat rows are links (`GET /api/chat-images/<kind>/<id>?v=<md5>`),
+  not image data. That route takes no session, because an `<img>` can't send one: the hash of the
+  picture in the link is the key. PNG, JPEG, GIF, WebP, AVIF and BMP only (uploads too), never SVG
+  (`services/chat_images.py`). Avatars and portraits are saved only as uploaded images
+  (`data:image/...`): an address on another server would show that server the IP of everyone who
+  sees the picture. The app doesn't load such an address if an older row still holds one.
+- The chronicle's raw AI memory is not filtered by room, so it holds closed-room lines and
+  hidden rolls. Reading it (`POST /api/campaigns/<id>/search` and `/context`,
+  `GET /api/campaigns/<id>?context=1`) is for the storyteller, admins and helpers who are
+  members of the chronicle; writing to it
+  (`POST /api/campaigns/<id>/world` and `/interaction`, which feed every Storyteller prompt of
+  the chronicle) is for the storyteller and admins. Other members get 403, outsiders 404. The app's screens
+  use none of these routes.
 
 ## Audit log
 
 `auth_events` (PostgreSQL): `login`, `login_failed` (with `known_user`), `lockout`,
-`login_blocked`, `login_disabled`, `register`, `invite_invalid`, `logout`, `logout_all`,
+`login_blocked`, `login_disabled`, `ban_expired`, `register`, `invite_invalid`, `logout`, `logout_all`,
 `password_changed`, `password_change_failed`, `refresh_reuse`, with user id, username, IP and user
 agent. Rows older than 180 days are pruned opportunistically. Admins read it in
 **Admin › Logins & lockouts** or with
@@ -280,7 +308,7 @@ the backend container uses the host network.
 |---|---|---|
 | `APP_SERVER` | `gunicorn` | or `flask` (dev server) |
 | `FLASK_ENV` | `production` | `development` skips the secret-strength check |
-| `JWT_ACCESS_TOKEN_MINUTES` | 360 (code: 30) | access token lifetime |
+| `JWT_ACCESS_TOKEN_MINUTES` | 30 | access token lifetime |
 | `JWT_REFRESH_TOKEN_DAYS` | 14 | refresh token lifetime |
 | `JWT_SESSION_MAX_DAYS` | 30 | absolute limit of one login's refresh chain |
 | `BCRYPT_ROUNDS` | 12 | 12-16 |
@@ -295,8 +323,8 @@ the backend container uses the host network.
 
 ## Frontend changes (done in v0.9.0)
 
-The list below was the plan for the frontend once the backend changes above landed. Items 1 to 5
-and 8 are done:
+The list below was the plan for the frontend once the backend changes above landed. All of them
+are done:
 
 1. **Refresh on 401**: `frontend/src/app/http.js` calls `POST /api/auth/refresh` once on
    `TOKEN_EXPIRED`, retries the request, and shares one refresh between callers and tabs (Web
@@ -309,8 +337,7 @@ and 8 are done:
 5. **Change password**: in the profile page (`POST /api/auth/change-password`).
 6. **Admin panel**: done in v0.10, **Admin › Logins & lockouts** (`/admin/security`): unlock
    form plus a filtered, paged login audit.
-7. **Shorter access tokens**: not done yet. `docker-compose.yml` still defaults
-   `JWT_ACCESS_TOKEN_MINUTES` to 360; with 1 to 3 live it can be set to 30 in `.env` (then
-   `docker compose up -d backend`).
+7. **Shorter access tokens**: done. `JWT_ACCESS_TOKEN_MINUTES` defaults to 30 in the code and in
+   `docker-compose.yml`.
 8. **Content-Security-Policy**: nginx sends a strict CSP with the production build (scripts only
    from the site), see `nginx/nginx.conf`.

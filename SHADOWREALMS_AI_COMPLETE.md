@@ -715,9 +715,6 @@ htop
 
 # View monitoring logs
 tail -f data/logs/system_status.json
-
-# Test GPU monitoring API
-curl http://localhost:5000/api/ai/status
 ```
 
 ## Development Phases & Status

@@ -6,6 +6,7 @@ Quality over Speed - Prevent operations with missing dependencies
 """
 
 import logging
+import os
 import requests
 from typing import Dict, Any, Tuple
 from functools import wraps
@@ -28,8 +29,10 @@ class HealthCheckService:
             Tuple[bool, str]: (is_available, message)
         """
         try:
+            key = (os.getenv('LM_STUDIO_API_KEY') or '').strip()
             response = requests.get(
                 f"{base_url}/v1/models",
+                headers={'Authorization': f'Bearer {key}'} if key else {},
                 timeout=self.check_timeout
             )
             
@@ -109,6 +112,20 @@ class HealthCheckService:
             logger.error(f"Unexpected error checking ChromaDB: {e}")
             return (False, "Unexpected error checking ChromaDB (details are in the backend logs).")
     
+    def cloud_storyteller_configured(self) -> bool:
+        """True when a Storyteller role is set to a cloud provider whose key is saved."""
+        try:
+            from services.ai_roles import CLOUD_KEY_NAMES, get_role_config
+            from services.secret_store import get_secret
+
+            for role in ('storyteller_en', 'storyteller_el'):
+                key_name = CLOUD_KEY_NAMES.get(get_role_config(role)['provider'])
+                if key_name and get_secret(key_name):
+                    return True
+        except Exception as e:
+            logger.warning(f"Could not read the cloud provider settings: {type(e).__name__}")
+        return False
+    
     def check_all_services(self) -> Dict[str, Any]:
         """
         Check all critical services
@@ -116,8 +133,6 @@ class HealthCheckService:
         Returns:
             Dict with status of all services
         """
-        import os
-        
         lm_studio_url = os.getenv('LM_STUDIO_URL', 'http://localhost:1234')
         ollama_url = os.getenv('OLLAMA_URL', 'http://localhost:11434')
         chromadb_host = os.getenv('CHROMADB_HOST', 'chromadb')
@@ -134,8 +149,8 @@ class HealthCheckService:
 
         chromadb_ok, chromadb_msg = self.check_chromadb(chromadb_host, chromadb_port)
         
-        # At least one LLM provider must be available
-        llm_available = lm_studio_ok or ollama_ok
+        # At least one LLM provider must be available. A cloud Storyteller answers without a local one.
+        llm_available = lm_studio_ok or ollama_ok or self.cloud_storyteller_configured()
         
         results = {
             'lm_studio': {
@@ -300,10 +315,10 @@ def require_ai_services(f):
                 'message': 'One or more required AI services are not available.',
                 'details': error_details,
                 'instructions': instructions,
+                # Flags only: every signed-in player can get this answer, so no addresses or model names.
                 'service_status': {
-                    'lm_studio': results['lm_studio'],
-                    'ollama': results['ollama'],
-                    'chromadb': results['chromadb']
+                    name: {'available': bool(results[name]['available'])}
+                    for name in ('lm_studio', 'ollama', 'chromadb')
                 }
             }), 503  # 503 Service Unavailable
         

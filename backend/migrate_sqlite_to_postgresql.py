@@ -38,6 +38,7 @@ TABLE_ORDER = [
     'campaigns',
     'campaign_players',
     'characters',
+    'campaign_former_players',
     'locations',
     'messages',
     'ai_interactions',
@@ -70,6 +71,9 @@ class DatabaseMigrator:
         self.sqlite_conn = None
         self.pg_conn = None
         self.migration_stats = {}
+        self.total_failed = 0
+        self.not_migrated = []
+        self.playing_characters = []  # (table, row, character id), set once the characters are in
         
     def connect_sqlite(self):
         """Connect to SQLite database"""
@@ -107,16 +111,35 @@ class DatabaseMigrator:
         rows = cursor.fetchall()
         return [dict(row) for row in rows]
         
-    def convert_value(self, value: Any, column_name: str = '') -> Any:
+    def get_pg_boolean_columns(self, table_name: str) -> set:
+        """Names of the table's BOOLEAN columns in PostgreSQL (SQLite stores them as 0/1)."""
+        cursor = self.pg_conn.cursor()
+        cursor.execute(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = %s AND data_type = 'boolean'",
+            (table_name,),
+        )
+        return {row[0] for row in cursor.fetchall()}
+
+    def convert_value(self, value: Any, column_name: str = '', boolean_columns=()) -> Any:
         """Convert SQLite value to PostgreSQL-compatible value"""
-        # SQLite stores booleans as 0/1, PostgreSQL uses true/false
-        # Check if this is likely a boolean column
-        boolean_columns = {'is_active', 'is_system', 'is_bidirectional', 'is_botch', 'is_critical',
-                           'difficulty_hidden', 'difficulty_set'}
-        
+        # SQLite stores booleans as 0/1; PostgreSQL refuses an integer for a BOOLEAN column
         if column_name in boolean_columns and isinstance(value, int) and value in (0, 1):
             return bool(value)
         return value
+
+    def unlisted_tables_with_rows(self) -> List[str]:
+        """SQLite tables that hold rows but are not in TABLE_ORDER, so they are not migrated."""
+        cursor = self.sqlite_conn.cursor()
+        cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+        found = []
+        for (name,) in cursor.fetchall():
+            if name in TABLE_ORDER:
+                continue
+            cursor.execute(f'SELECT 1 FROM "{name}" LIMIT 1')
+            if cursor.fetchone():
+                found.append(name)
+        return sorted(found)
         
     def migrate_table(self, table_name: str) -> Tuple[int, int]:
         """
@@ -156,16 +179,24 @@ class DatabaseMigrator:
         
         # Migrate data
         pg_cursor = self.pg_conn.cursor()
+        boolean_columns = self.get_pg_boolean_columns(table_name)
+        self.pg_conn.rollback()  # end the read transaction before the per-row commits
         rows_migrated = 0
         rows_failed = 0
         
         for row in data:
+            # users and campaign_players point at characters, which are inserted after them
+            playing = row.get('active_character_id') if table_name in ('users', 'campaign_players') else None
+            if playing is not None:
+                row['active_character_id'] = None
             try:
-                values = [self.convert_value(row[col], col) for col in columns]
+                values = [self.convert_value(row[col], col, boolean_columns) for col in columns]
                 pg_cursor.execute(insert_sql, values)
                 # Commit each row immediately to prevent rollback of successful inserts
                 self.pg_conn.commit()
                 rows_migrated += 1
+                if playing is not None:
+                    self.playing_characters.append((table_name, row, playing))
             except Exception as e:
                 # Rollback the failed insert so we can continue
                 self.pg_conn.rollback()
@@ -182,13 +213,29 @@ class DatabaseMigrator:
             max_id = max(row['id'] for row in data if row['id'] is not None)
             try:
                 pg_cursor.execute(f"SELECT setval('{table_name}_id_seq', {max_id}, true)")
+                self.pg_conn.commit()
                 logger.info(f"   ✅ Updated sequence {table_name}_id_seq to {max_id}")
             except Exception as e:
+                self.pg_conn.rollback()
                 logger.warning(f"   ⚠️  Could not update sequence: {e}")
         
         logger.info(f"   ✅ Migrated {rows_migrated} rows (failed: {rows_failed})")
         return rows_migrated, rows_failed
         
+    def restore_playing_characters(self):
+        """Fill in active_character_id where the character exists (a missing one stays empty)."""
+        cursor = self.pg_conn.cursor()
+        for table, row, character_id in self.playing_characters:
+            # SQLite's campaign_players has no id column
+            keys = ('id',) if table == 'users' else ('campaign_id', 'user_id')
+            where = ' AND '.join(f"{k} = %s" for k in keys)
+            cursor.execute(
+                f"UPDATE {table} SET active_character_id = %s "
+                f"WHERE {where} AND EXISTS (SELECT 1 FROM characters WHERE id = %s)",
+                (character_id, *(row[k] for k in keys), character_id),
+            )
+        self.pg_conn.commit()
+
     def migrate_all(self):
         """Migrate all tables"""
         logger.info("="* 70)
@@ -210,6 +257,7 @@ class DatabaseMigrator:
                 total_failed += failed
             
             if not self.dry_run:
+                self.restore_playing_characters()
                 logger.info("")
                 logger.info("💾 Committing transaction...")
                 self.pg_conn.commit()
@@ -237,6 +285,11 @@ class DatabaseMigrator:
             logger.info(f"Total rows migrated: {total_migrated}")
             logger.info(f"Total rows failed:   {total_failed}")
             logger.info("="* 70)
+            self.total_failed = total_failed
+            self.not_migrated = self.unlisted_tables_with_rows()
+            if self.not_migrated:
+                logger.warning("⚠️  Tables with rows that this script does NOT migrate: %s",
+                               ", ".join(self.not_migrated))
             
     def verify_migration(self):
         """Verify data integrity after migration"""
@@ -322,6 +375,10 @@ def main():
                 logger.error("❌ Verification failed!")
                 sys.exit(1)
         
+        if migrator.total_failed and not args.dry_run:
+            logger.error(f"❌ Migration incomplete: {migrator.total_failed} rows failed. Keep the SQLite database.")
+            sys.exit(1)
+
         logger.info("")
         logger.info("🎉 Migration completed successfully!")
         

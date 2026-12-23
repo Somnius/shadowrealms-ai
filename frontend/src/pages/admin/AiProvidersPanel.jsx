@@ -104,7 +104,8 @@ export default function AiProvidersPanel({ token, lmModels, showSuccess, showErr
     }
   };
 
-  useEffect(() => { load(); }, [token]); // eslint-disable-line react-hooks/exhaustive-deps
+  // On open only: a renewed access token must not reload over unsaved edits.
+  useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const put = async (payload, okMsg) => {
     setBusy(true);

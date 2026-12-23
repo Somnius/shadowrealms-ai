@@ -237,6 +237,7 @@ export function AuthProvider({ children }) {
       const r = await call('/auth/change-password', {
         method: 'POST',
         body: { current_password: currentPassword, new_password: newPassword },
+        ownsTransition: true,
       });
       if (r.ok && r.data.access_token) {
         setCurrentToken(r.data.access_token);

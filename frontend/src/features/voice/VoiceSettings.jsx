@@ -220,7 +220,16 @@ export function DeleteRecordings({ campaignId }) {
     setBusy(false);
     setAsking(false);
     if (!r.ok) toast({ tone: 'danger', title: errorText(r.data, t('voice:chronicle.recordings.failed', 'Could not delete the recordings.')) });
-    else toast({ tone: 'ok', title: t('voice:chronicle.recordings.done', 'Deleted {{count}} recordings.', { count: (r.data && r.data.deleted) || 0 }) });
+    else {
+      const pending = (r.data && r.data.pending) || 0;
+      toast({
+        tone: pending ? 'info' : 'ok',
+        title: t('voice:chronicle.recordings.done', 'Deleted {{count}} recordings.', { count: (r.data && r.data.deleted) || 0 }),
+        body: pending
+          ? t('voice:chronicle.recordings.pending', 'Files still on the server because the speech service is not answering: {{count}}. Nobody can play them, and the daily clean-up deletes them.', { count: pending })
+          : undefined,
+      });
+    }
   };
   return (
     <div className="sr-voice-recordings">

@@ -14,6 +14,7 @@
  * Everything UI-related goes through callbacks so this stays testable and component-free.
  */
 import { canUseStaffVoice } from '../../app/hooks';
+import { errorText } from '../../app/http';
 import { buildDiceMarker } from '../../dice/diceMarker';
 import { t } from '../../i18n';
 
@@ -178,7 +179,8 @@ export async function sendChatMessage(ctx, rawText, opts = {}) {
       cb.onReplyGone();
       cb.onError(t('chat:reply.gone', 'The message you replied to is gone. Your text is still in the box.'));
     }
-    else if (!notifyOoc(save.data)) cb.onError(save.data.error || t('chat:error.saveFailed', 'Your message could not be saved.'));
+    else if (save.data && save.data.code === 'message_too_long') cb.onError(t('chat:error.tooLong', 'Your message is too long: at most {{max}} characters.', { max: save.data.max_chars }));
+    else if (!notifyOoc(save.data)) cb.onError(errorText(save.data, t('chat:error.saveFailed', 'Your message could not be saved.')));
     return false;
   }
   cb.onSaved(temp.client_id, save.data.data || null);
@@ -280,7 +282,8 @@ export async function sendChatMessage(ctx, rawText, opts = {}) {
     const askAi = async () => {
       const ai = await api('/ai/chat', { method: 'POST', body });
       if (!ai.ok) {
-        const reason = ai.status === 503 || ai.status === 429 || ai.status === 0 ? ai.data.error : null;
+        const reason = ai.status === 503 || ai.status === 429 || ai.status === 0 ? ai.data.error
+          : ai.data.error_code === 'character_suspended' ? errorText(ai.data) : null;
         const retry = async () => {
           cb.onAiPending(true);
           try {

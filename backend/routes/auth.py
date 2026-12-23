@@ -23,6 +23,14 @@ from flask import Blueprint, jsonify, request
 from flask_jwt_extended import decode_token, get_jwt, get_jwt_identity, jwt_required
 
 from database import ensure_users_player_profile_columns, get_db
+from services.account_identity import (
+    MAX_USERNAME,
+    AccountFieldError,
+    clean_email,
+    clean_username,
+    is_archive_account,
+    taken_by_another,
+)
 from services.app_security import client_ip, get_throttle, rate_limited_response
 from services.auth_security import (
     RULE_INVITE_IP,
@@ -35,6 +43,7 @@ from services.auth_security import (
     success_clears,
     verify_password,
 )
+from services.account_bans import LIFT_BAN_SQL, temporary_ban_over
 from services.auth_tokens import (
     REFRESH_COOKIE,
     REFRESH_COOKIE_PATH,
@@ -51,8 +60,6 @@ from services.log_safety import safe_log_value
 logger = logging.getLogger(__name__)
 
 GENERIC_LOGIN_ERROR = "Invalid username or password."
-MAX_USERNAME = 150
-MAX_EMAIL = 254
 
 # ---------------------------------------------------------------------------------------------
 # Invites (backend/invites.json). Claims are atomic across threads and gunicorn workers.
@@ -249,10 +256,11 @@ def register():
 
     if not all([username, email, password, invite_code]):
         return jsonify({'error': 'Username, email, password, and invite code are required'}), 400
-    if len(username) > MAX_USERNAME or len(username) < 3 or any(c.isspace() for c in username):
-        return jsonify({'error': 'Username must be 3-150 characters without spaces', 'code': 'USERNAME_INVALID'}), 400
-    if len(email) > MAX_EMAIL or '@' not in email or any(c.isspace() for c in email):
-        return jsonify({'error': 'Please enter a valid email address', 'code': 'EMAIL_INVALID'}), 400
+    try:
+        username = clean_username(username)
+        email = clean_email(email)
+    except AccountFieldError as e:
+        return jsonify({'error': e.public_message, 'code': e.code}), 400
     problem = check_password_policy(password, username, email)
     if problem:
         return jsonify({'error': problem[1], 'code': problem[0]}), 400
@@ -289,11 +297,7 @@ def register():
         password_hash = hash_password(password)
         db = get_db()
         cursor = db.cursor()
-        cursor.execute(
-            "SELECT id FROM users WHERE LOWER(username) = LOWER(%s) OR LOWER(email) = LOWER(%s) LIMIT 1",
-            (username, email),
-        )
-        if cursor.fetchone():
+        if taken_by_another(cursor, 'username', username) or taken_by_another(cursor, 'email', email):
             release_invite_code(invite_code)
             # Counts like a wrong invite code, so an invite holder can't enumerate accounts for free
             throttle.fail(invite_checks)
@@ -359,7 +363,7 @@ def login():
         db.commit()
         cursor.execute("""
             SELECT id, username, email, password_hash, role, is_active, display_timezone,
-                   player_avatar_url, active_character_id, token_version
+                   player_avatar_url, active_character_id, token_version, ban_type, ban_until
             FROM users WHERE username = %s
         """, (username,))
         user = cursor.fetchone()
@@ -372,6 +376,13 @@ def login():
                 log_auth_event('lockout', user_id=user['id'] if user else None, username=username,
                                ip=ip, user_agent=_ua(), details={'seconds': locked})
             return jsonify({'error': GENERIC_LOGIN_ERROR, 'code': 'INVALID_CREDENTIALS'}), 401
+
+        if is_archive_account(user['username'], user['email']):
+            user = dict(user, is_active=False)  # nobody signs in as the archive, whatever its row says
+        elif not user['is_active'] and temporary_ban_over(user['ban_type'], user['ban_until']):
+            cursor.execute(LIFT_BAN_SQL + " WHERE id = %s", (user['id'],))
+            user = dict(user, is_active=True)
+            log_auth_event('ban_expired', user_id=user['id'], username=username, ip=ip, user_agent=_ua())
 
         # Only someone holding the right password learns that the account is disabled.
         if not user['is_active']:
@@ -429,6 +440,10 @@ def refresh():
     finally:
         db.close()
     tokens = issue_tokens(user, family_id=claims.get('fam'), auth_time=claims.get('auth_time'))
+    if tokens is None:
+        # Signed out (or the chain was revoked) while this refresh was running.
+        return _clear_refresh_cookie(jsonify({'error': 'Session expired. Please sign in again.',
+                                              'code': 'REFRESH_INVALID'})), 401
     return _token_response({'user': _user_json(user)}, tokens)
 
 
@@ -481,7 +496,8 @@ def change_password():
         if not user:
             return jsonify({'error': 'Authentication required.', 'code': 'AUTH_REQUIRED'}), 401
         throttle = get_throttle()
-        checks = login_checks(user['username'], ip)
+        # The caller is signed in, so guessing from other addresses must not block this.
+        checks = login_checks(user['username'], ip, known_ip=True)
         wait = throttle.locked_for(checks)
         if wait:
             return _locked_response(wait)

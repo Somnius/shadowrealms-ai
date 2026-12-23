@@ -340,3 +340,271 @@ def test_spellings_include_npcs_and_rooms_in_the_chronicles_language():
     model = FakeModel()
     run(conn, model)
     assert "Μαρώ" in model.calls[0]["messages"][0]["content"] and "The Echoing Basement" in model.calls[0]["messages"][0]["content"]
+
+
+def _digests(raw):
+    return raw.execute("SELECT kind, era, lang, digest, source_hash, written_at FROM chronicle_digests "
+                       "ORDER BY kind, era, lang").fetchall()
+
+
+def test_rewrite_everything_writes_the_story_so_far_again():
+    raw, conn = setup("el", 3)
+    run(conn)
+    before = _digests(raw)
+    status, model = run(conn, scope="all")
+    assert status == "done"
+    names = [c["name"] for c in model.calls]
+    assert "era" in names and "digest" in names
+    assert [r[4] for r in _digests(raw)] != [r[4] for r in before]
+    status, model = run(conn)  # nothing changed since: nothing is written
+    assert status == "done" and model.calls == []
+
+
+class _OneNightTooLong(FakeModel):
+    """The night in Elysium never fits in the answer, however small its parts."""
+
+    def __call__(self, role, messages, params, **kw):
+        from services.ai_providers import ProviderError
+
+        if params.get("response_format", {}).get("json_schema", {}).get("name") == "chapter" \
+                and "Elysium" in messages[1]["content"]:
+            self.calls.append({"role": role, "name": "chapter-cut", "messages": messages, "kw": kw})
+            raise ProviderError("LM Studio: finish_reason=length")
+        return super().__call__(role, messages, params, **kw)
+
+
+def test_a_night_the_model_cannot_finish_does_not_hold_back_the_others():
+    raw, conn = setup("el", 5)
+    for _ in range(2):
+        status, model = run(conn, _OneNightTooLong())
+        assert status == "failed"
+        assert raw.execute("SELECT error FROM chronicle_jobs ORDER BY id DESC").fetchone()[0] == "model_failed"
+        rooms = [c["room"] for _, c in chapters(raw)]
+        assert rooms.count("The Echoing Basement") == 3 and "Elysium" not in rooms
+        assert cj.stored_digest(conn.cursor(), 10, "el")["so_far"]
+    assert not any(c["name"] in ("era", "digest") for c in model.calls)  # second run: the digests were current
+    status, _ = run(conn)  # the model manages the night now
+    assert status == "done" and [c["room"] for _, c in chapters(raw)].count("Elysium") == 2
+
+
+@pytest.mark.parametrize("which", ["retry", "notes"])
+def test_a_cut_retry_or_notes_answer_does_not_stop_the_run(which):
+    from services.ai_providers import ProviderError
+
+    class Cut(FakeModel):
+        def __call__(self, role, messages, params, **kw):
+            name = params.get("response_format", {}).get("json_schema", {}).get("name")
+            if which == "notes" and name == "notes":
+                raise ProviderError("LM Studio: finish_reason=length")
+            if which == "retry" and name == "chapter" and "Elysium" in messages[1]["content"]:
+                if len(messages) > 2:
+                    raise ProviderError("LM Studio: finish_reason=length")
+                return {"text": "not json", "model": "fake"}
+            return super().__call__(role, messages, params, **kw)
+
+    raw, conn = setup("el", 5)
+    status, _ = run(conn, Cut())
+    assert status == "failed"
+    assert raw.execute("SELECT error FROM chronicle_jobs ORDER BY id DESC").fetchone()[0] == \
+        ("no_json" if which == "retry" else "model_failed")
+    assert chapters(raw) and cj.stored_digest(conn.cursor(), 10, "el")["so_far"]
+
+
+def test_a_model_that_is_down_stops_the_run_at_the_first_night():
+    raw, conn = setup("el", 3)
+    calls = []
+
+    def broken(role, messages, params, **kw):
+        from services.ai_providers import ProviderError
+
+        calls.append(1)
+        raise ProviderError("all providers failed")
+
+    assert cj.run_job(conn, new_job(conn), generate=broken, sleep=lambda s: None, ctx_tokens=32768) == "failed"
+    assert len(calls) == 1
+
+
+def test_readers_follow_the_language_the_story_was_written_in():
+    raw, conn = setup("en", 3)
+    run(conn)
+    cur = conn.cursor()
+    camp = cj.campaign_row(cur, 10)
+    assert cj.chronicle_lang(cur, camp) == "en"
+    # recent lines in the other language, enough to turn the last-500 rule
+    for i in range(60):
+        raw.execute("INSERT INTO messages (id, campaign_id, location_id, user_id, character_id, message_type, content, "
+                    "role, created_at, speaker_mode, lang) VALUES (?, 10, 100, 3, 20, 'ic', ?, 'user', ?, 'character', 'el')",
+                    (5000 + i, "Κατεβαίνω στο υπόγειο και κοιτάζω τις σκιές.", datetime(2026, 11, 1, 21, i).isoformat(" ")))
+    raw.commit()
+    assert cj.chronicle_lang(cur, camp) == "en"
+    assert cj.stored_digest(cur, 10, cj.chronicle_lang(cur, camp)) is not None
+
+
+def test_an_edit_keeps_the_digest_it_was_opened_from():
+    raw, conn = setup("el", 3)
+    run(conn)
+    cur = conn.cursor()
+    opened = cj.edit_base(cj.stored_digest(cur, 10, "el"))
+    raw.execute("UPDATE chronicle_digests SET source_hash = 'written-again' WHERE kind = 'final'")
+    raw.commit()
+    assert cj.save_edit(cur, 10, "el", "# mine\n", 2, base=opened)
+    d = cj.stored_digest(cur, 10, "el")
+    assert cj.edit_state(d)["edited"] and cj.edit_state(d)["newer"]
+    assert cj.edit_base(d) == opened  # saved again from the box: still behind
+    assert cj.save_edit(cur, 10, "el", None, 2, keep=True)
+    d = cj.stored_digest(cur, 10, "el")
+    assert not cj.edit_state(d)["newer"] and cj.edit_base(d) == "written-again"
+    assert cj.save_edit(cur, 10, "el", "# mine\n", 2)  # no base sent: the current digest, as before
+    assert not cj.edit_state(cj.stored_digest(cur, 10, "el"))["newer"]
+
+
+def test_deleted_chat_takes_the_old_story_with_it():
+    raw, conn = setup("el", 3)
+    run(conn)
+    assert _digests(raw)
+    raw.execute("DELETE FROM messages")
+    raw.commit()
+    status, model = run(conn)
+    assert status == "done" and model.calls == []
+    assert chapters(raw) == [] and _digests(raw) == []
+
+
+def test_deleted_chat_keeps_the_edit_copy_on_an_empty_digest():
+    raw, conn = setup("el", 3)
+    run(conn)
+    cur = conn.cursor()
+    cj.save_edit(cur, 10, "el", "# mine\n", 2)
+    conn.commit()
+    raw.execute("DELETE FROM messages")
+    raw.commit()
+    run(conn)
+    rows = _digests(raw)
+    assert [(r[0], r[1]) for r in rows] == [("final", 0)]
+    d = cj.stored_digest(cur, 10, "el")
+    assert d["_edited_markdown"] == "# mine\n" and d["so_far"] == [] and d["tldr"] == ""
+    assert cj.edit_state(d)["newer"]
+    run(conn)  # a second Update leaves it alone
+    assert [r[4:] for r in _digests(raw)] == [r[4:] for r in rows]
+
+
+def _set_language(raw, lang):
+    raw.execute("UPDATE campaigns SET language = ?", (lang,))
+    raw.commit()
+
+
+def test_readers_follow_a_language_that_is_current_again_without_writing():
+    raw, conn = setup("en", 3)
+    cur = conn.cursor()
+    run(conn)
+    _set_language(raw, "el")
+    run(conn)
+    _set_language(raw, None)
+    assert cj.chronicle_lang(cur, cj.campaign_row(cur, 10)) == "el"  # until the next Update
+    status, model = run(conn)
+    assert status == "done" and model.calls == []
+    assert cj.plan(cur, 10)["lang"] == cj.chronicle_lang(cur, cj.campaign_row(cur, 10)) == "en"
+    before = _digests(raw)
+    run(conn)
+    assert _digests(raw) == before  # already the newest: left alone
+
+
+def _leave_two_english_messages(raw):
+    raw.execute("DELETE FROM messages")
+    for i in range(2):
+        raw.execute("INSERT INTO messages (id, campaign_id, location_id, user_id, character_id, message_type, content, "
+                    "role, created_at, speaker_mode, lang) VALUES (?, 10, 101, 3, 20, 'ic', 'I walk down the street.', "
+                    "'user', ?, 'character', 'en')", (7000 + i, datetime(2026, 11, 1, 21, i).isoformat(" ")))
+    raw.commit()
+
+
+def test_deleted_story_goes_when_the_messages_left_are_in_the_other_language():
+    raw, conn = setup("el", 3)
+    run(conn)
+    _leave_two_english_messages(raw)
+    status, model = run(conn)
+    assert status == "done" and model.calls == []
+    assert chapters(raw) == [] and _digests(raw) == []
+    cur = conn.cursor()
+    assert cj.chronicle_lang(cur, cj.campaign_row(cur, 10)) == "en"
+
+
+def test_few_messages_keep_the_translation_of_a_story_that_still_has_a_night():
+    raw, conn = setup("el", 3)
+    run(conn)
+    cj.Runner(conn, {"id": 1, "campaign_id": 10}, ctx_tokens=32768)._save_digest(
+        "final", 0, {"so_far": ["x"]}, "h", lang="en", translated_from="el")
+    raw.execute("DELETE FROM messages WHERE id > 1003")
+    raw.commit()
+    assert run(conn)[0] == "done"
+    assert len(chapters(raw)) == 1
+    assert {r[2] for r in _digests(raw) if r[0] == "final"} == {"el", "en"}
+
+
+class _AlwaysCut(FakeModel):
+    """One kind of call never gives a finished answer."""
+
+    def __init__(self, which, error="LM Studio: finish_reason=length"):
+        super().__init__()
+        self.which, self.error = which, error
+
+    def __call__(self, role, messages, params, **kw):
+        from services.ai_providers import ProviderError
+
+        if params.get("response_format", {}).get("json_schema", {}).get("name") == self.which:
+            self.calls.append({"role": role, "name": self.which, "messages": messages, "kw": kw})
+            raise ProviderError(self.error)
+        return super().__call__(role, messages, params, **kw)
+
+
+@pytest.mark.parametrize("error", ["LM Studio: finish_reason=length",
+                                   "LM Studio HTTP 400: Context size has been exceeded."])
+@pytest.mark.parametrize("which", ["era", "st", "digest"])
+def test_a_digest_answer_that_never_fits_still_gives_the_story_so_far(which, error):
+    raw, conn = setup("el", 12)  # two eras
+    status, _ = run(conn, _AlwaysCut(which, error))
+    assert status == "done"
+    d = cj.stored_digest(conn.cursor(), 10, "el")
+    assert d["so_far"] and d["st_so_far"]
+    assert len([r for r in _digests(raw) if r[0] == "era"]) == 2
+    status, model = run(conn, _AlwaysCut(which, error))
+    assert status == "done" and model.calls == []  # not asked again until a night changes
+
+
+def test_an_era_cut_once_is_written_in_halves():
+    class CutLong(FakeModel):
+        def __call__(self, role, messages, params, **kw):
+            from services.ai_providers import ProviderError
+
+            name = params.get("response_format", {}).get("json_schema", {}).get("name")
+            if name == "era" and messages[1]["content"].count("\n\n") > 2:
+                raise ProviderError("LM Studio: finish_reason=length")
+            return super().__call__(role, messages, params, **kw)
+
+    raw, conn = setup("el", 5)
+    status, model = run(conn, CutLong())
+    assert status == "done" and [c["name"] for c in model.calls].count("era") == 2
+    era = cj.stored_digest(conn.cursor(), 10, "el", "era", 0)
+    assert len(era["so_far"]) == 2 and len(era["threads_open"]) == 2
+
+
+def test_a_model_that_goes_down_at_the_digests_fails_the_job():
+    raw, conn = setup("el", 3)
+    assert run(conn, _AlwaysCut("era", "all providers failed"))[0] == "failed"
+    assert _digests(raw) == []
+
+
+def test_claim_leaves_a_job_another_worker_holds(monkeypatch):
+    raw, conn = setup("el", 1)
+    cur = conn.cursor()
+    jid = cj.create_job(cur, 10, 2, "update")
+    old = datetime.now() - timedelta(seconds=cj.STALE_JOB_S + 5)
+    cur.execute("UPDATE chronicle_jobs SET status = 'running', phase = 'writing', updated_at = %s WHERE id = %s", (old, jid))
+    raw.execute("INSERT INTO messages (id, campaign_id, location_id, user_id, content, created_at) VALUES (9001, 10, 101, 2, 'now', ?)",
+                (datetime.now().isoformat(" "),))
+    conn.commit()
+    monkeypatch.setattr(cj, "_try_lock", lambda cur, cid: False)  # its writer is alive, only slow
+    assert cj.claim(conn) is None
+    assert cj.get_job(cur, 10, jid)["status"] == "running"
+    monkeypatch.setattr(cj, "_try_lock", lambda cur, cid: True)  # the writer is gone: play comes first
+    assert cj.claim(conn) is None
+    assert cj.get_job(cur, 10, jid)["status"] == "waiting"

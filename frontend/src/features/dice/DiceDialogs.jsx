@@ -15,7 +15,8 @@ function sheetHunger(character) {
  * Roll dialog (phase 1 roll modal on the design system Modal: Esc, focus trap, return focus).
  * Classic: pool, difficulty, specialty, Willpower. V5: pool, successes needed, Hunger + Rouse check.
  * prefill (a Storyteller roll request, features/dice/rollRequests.js rollPrefill): the fields to
- * open with; V5 Hunger still follows the sheet when the character has one.
+ * open with; V5 Hunger still follows the sheet when the character has one, except for a Willpower
+ * or Humanity roll (prefill.noHunger), which takes no Hunger dice.
  */
 export function RollDialog({ open, onClose, campaign, location, character, speakAs, canHide, isAdmin, dice, onOpenHistory, prefill }) {
   const edition = editionOf(campaign);
@@ -34,7 +35,8 @@ export function RollDialog({ open, onClose, campaign, location, character, speak
     if (!open) return;
     if (edition === V5) {
       const fromSheet = character?.wod_meta?.hunger != null;
-      setHunger(fromSheet || !prefill ? sheetHunger(character) : Math.max(0, Math.min(5, Number(prefill.hunger) || 0)));
+      if (prefill && prefill.noHunger) setHunger(0);
+      else setHunger(fromSheet || !prefill ? sheetHunger(character) : Math.max(0, Math.min(5, Number(prefill.hunger) || 0)));
     }
     if (!prefill) return;
     setPool(prefill.pool);
@@ -50,7 +52,9 @@ export function RollDialog({ open, onClose, campaign, location, character, speak
   const busy = dice.rolling;
   const submit = async (e) => {
     e.preventDefault();
-    const ok = await dice.roll({ pool, difficulty, v5Difficulty, hunger, specialty, willpower, hidden: canHide && hidden, reason });
+    // Still a no-Hunger roll only while the field was left at 0 (the server names an override otherwise).
+    const noHunger = edition === V5 && !!(prefill && prefill.noHunger) && Number(hunger) === 0;
+    const ok = await dice.roll({ pool, difficulty, v5Difficulty, hunger, specialty, willpower, hidden: canHide && hidden, reason, ...(noHunger ? { noHunger: true } : {}) });
     if (ok) {
       setWillpower(false);
       onClose();
@@ -104,7 +108,9 @@ export function RollDialog({ open, onClose, campaign, location, character, speak
             hunger={hunger}
             setHunger={setHunger}
             hungerSource={
-              character?.wod_meta?.hunger != null && character?.name
+              edition === V5 && prefill && prefill.noHunger
+                ? t('dice:noHungerSource', 'none for Willpower and Humanity rolls')
+                : character?.wod_meta?.hunger != null && character?.name
                 ? t('dice:hungerSource', "{{name}}'s sheet: {{hunger}}", { name: character.name, hunger: character.wod_meta.hunger })
                 : null
             }
@@ -124,6 +130,7 @@ export function RollDialog({ open, onClose, campaign, location, character, speak
           label={t('dice:field.reason', 'What are you rolling for? (optional)')}
           placeholder={t('dice:field.reasonPlaceholder', 'e.g. Brawl attack, Perception + Alertness…')}
           value={reason}
+          maxLength={200}
           onChange={(e) => setReason(e.target.value)}
           rows={2}
           disabled={busy}

@@ -3,6 +3,7 @@ import ResponsiveSheetBlock from './characterCreation/ResponsiveSheetBlock';
 import { ghoulTemplateName } from '../characterSheet/i18nErrors';
 import { KIND_LABELS } from '../characterSheet/classicGhoul';
 import { t } from '../i18n';
+import { ownImage } from '../utils/ownImage';
 
 const n = (v) => {
   const x = parseInt(v, 10);
@@ -32,7 +33,7 @@ export default function RetainersBlock({ character, onOpenSheet, onAddGhoul, acc
       {list.length ? (
         list.map((r) => (
           <div key={r.id} data-retainer={r.id} style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '8px', color: 'var(--sr-bone-100)' }}>
-            {r.portrait_url ? (
+            {ownImage(r.portrait_url) ? (
               <img src={r.portrait_url} alt="" style={{ width: '32px', height: '32px', borderRadius: '50%', objectFit: 'cover' }} />
             ) : null}
             <span style={{ flex: 1 }}>

@@ -94,7 +94,7 @@
     "saveAccess": "Save access",
     "oocAlwaysOpen": "The OOC lobby cannot be closed.",
     "deleteTitle": "Delete {{name}}?",
-    "deleteBody": "All messages in this room are deleted too. This cannot be undone.",
+    "deleteBody": "All messages in this room are deleted too, and its nights leave the chronicle at the next update. Close the room instead to keep them. This cannot be undone.",
     "deleteConfirm": "Delete room",
     "added": "New locations added.",
     "type": {

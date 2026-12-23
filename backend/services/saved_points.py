@@ -33,7 +33,9 @@ Problem codes (validate_spend, {code, params}):
     allow (creation_settings.book_allowed; kind 'advantage' or 'loresheet')
   adv_unknown {name}                also a name the installed catalog doesn't know (a spend has no
                                     custom rows: anything the catalog lacks needs a person)
-  adv_repeat {name}                 a new row of something taken once (or max_instances times) already
+  from v5_chargen.check_added_rows (the sheet as the spend leaves it):
+    adv_repeat {name, max}          a new row of something taken more often than it may be
+    adv_excluded {a, b}             two entries that can't be taken together, brought in by the spend
   adv_requires {name, requires}     a prerequisite in the catalog the check can't verify
   no_saved_specialty {}             no specialty saved
   specialty_not_allowed {}          the chronicle doesn't let players save a specialty
@@ -52,12 +54,14 @@ from services.character_sheet_v5 import V5_SKILLS
 from services.creation_settings import normalize_creation_settings
 from services.request_validation import RequestValidationError
 from services.v5_chargen import (
+    _int,
     _keys_of,
     _norm,
     ADVANTAGE_DOTS,
     AGE_BRACKETS,
     FREE_SPECIALTY_SKILLS,
     advantage_entries,
+    check_added_rows,
     check_advantage_rows,
     requirement_on_sheet,
 )
@@ -320,19 +324,21 @@ def saved_at_creation(wod_meta: Any, skills: Any, settings: Any) -> Dict[str, in
       advantage_dots = min(cap, 7 (+2 for an ancilla) - the dots of the player's own Advantages)
       specialty = 1 when the chronicle saves it and fewer free specialties are named than
                   1 + the rated Academics / Craft / Performance / Science.
-    Free specialties are the ones with no source (predator, xp and saved ones are not free).
+    Free specialties are all but the predator type's and the XP ones, as the creation check counts.
     """
     s = normalize_creation_settings(settings)
     meta = wod_meta if isinstance(wod_meta, dict) else {}
     budget = ADVANTAGE_DOTS + (AGE_BRACKETS["ancilla"].get("advantage_dots_bonus", 0) if meta.get("age") == "ancilla" else 0)
     rows = meta.get("advantages") if isinstance(meta.get("advantages"), list) else []
-    spent = sum(r["dots"] for r in rows if isinstance(r, dict) and r.get("kind") != "predator" and _is_int(r.get("dots")))
+    # _int: the creation check's own reader, so both counts agree
+    spent = sum(_int(r.get("dots")) for r in rows if isinstance(r, dict) and r.get("kind") != "predator")
     dots = min(s["saved_points"]["advantage_dots_cap"], max(0, budget - spent))
     sk = skills if isinstance(skills, dict) else {}
     rated = sum(1 for k in FREE_SPECIALTY_SKILLS if _skills_dots(sk, k) > 0)
     specs = sk.get("specialties") if isinstance(sk.get("specialties"), list) else []
     named_free = sum(
-        1 for sp in specs if isinstance(sp, dict) and not sp.get("source") and str(sp.get("name") or "").strip()
+        1 for sp in specs
+        if isinstance(sp, dict) and sp.get("source") not in ("predator", "xp") and str(sp.get("name") or "").strip()
     )
     specialty = 1 if s["saved_points"]["allow_specialty"] and named_free < 1 + rated else 0
     return {"advantage_dots": dots, "specialty": specialty}
@@ -353,9 +359,9 @@ def clamp_saved(wod_meta: Any, skills: Any, settings: Any) -> Dict[str, int]:
 
 # ---------- the rule check ----------
 
-def _spend_only(add, meta: dict, items, changes, item_entries, row_entries, catalog, new_rows=()) -> None:
+def _spend_only(add, meta: dict, items, changes, item_entries, catalog, new_rows=()) -> None:
     """What a spend adds to the creation row check: a name the catalog lacks (a spend has no custom
-    rows), taken too often, a prerequisite not met or that a person has to verify."""
+    rows), a prerequisite not met or that a person has to verify."""
     for item, change, entry in zip(items, changes, item_entries):
         name = item["name"]
         installed = bool(catalog.get("loresheets" if item["kind"] == "loresheet" else "advantages"))
@@ -368,11 +374,6 @@ def _spend_only(add, meta: dict, items, changes, item_entries, row_entries, cata
         if _norm(re.sub(r"\s*\([^()]*\)\s*$", "", name)) not in _keys_of(entry) and _norm(name) not in _keys_of(entry):
             add("adv_unknown", name=name)
             continue
-        if item["kind"] != "loresheet" and change["from"] == 0:
-            n = sum(1 for e in row_entries if e is not None and e.get("id") == entry.get("id"))
-            limit = entry.get("max_instances") if _is_int(entry.get("max_instances")) else None
-            if (entry.get("repeatable") is False and n >= 1) or (limit is not None and n >= limit):
-                add("adv_repeat", name=name)
         req = entry.get("requires")
         if isinstance(req, str) and req.strip():
             # A rating the sheet shows (Fame ••+, Haven ••, Mobile, a Discipline at 3, ancilla or
@@ -422,9 +423,11 @@ def validate_spend(
         # The rows as they would be, through the creation check's own per-row rules (books included).
         for p in check_advantage_rows(meta, [new_rows[i] for i in touched], catalog, s):
             add(p["code"], **p["params"])
+        # Taken too often, or not together with something on the sheet.
+        for p in check_added_rows(meta, new_rows, new_rows[len(rows):], catalog):
+            add(p["code"], **p["params"])
         item_entries = advantage_entries(meta, items, catalog)
-        row_entries = advantage_entries(meta, [r for r in rows if isinstance(r, dict) and r.get("kind") != "loresheet"], catalog)
-        _spend_only(add, meta, items, changes, item_entries, row_entries, catalog, new_rows)
+        _spend_only(add, meta, items, changes, item_entries, catalog, new_rows)
     else:
         if not s["saved_points"]["allow_specialty"]:
             add("specialty_not_allowed")

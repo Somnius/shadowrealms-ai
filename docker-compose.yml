@@ -100,6 +100,8 @@ services:
       # Optional SMTP (copy values from .env)
       # Server voices (docs/VOICE.md): the speech service on the same host, same secret
       - SPEECH_SECRET=${SPEECH_SECRET:-}
+      - VOICE_TRANSCRIPT_CHECK=${VOICE_TRANSCRIPT_CHECK:-1}
+      - TRANSCRIPT_CHECK_MODEL=${TRANSCRIPT_CHECK_MODEL:-llama-krikri-8b-instruct}
       - VOICE_CLIPS_MAX_GB=${VOICE_CLIPS_MAX_GB:-20}
       - SPEECH_PORT=${SPEECH_PORT:-5055}
       - SMTP_HOST=${SMTP_HOST:-}
@@ -133,6 +135,7 @@ services:
       - SPEECH_SECRET=${SPEECH_SECRET:-}
       - SPEECH_HOST=127.0.0.1
       - SPEECH_PORT=${SPEECH_PORT:-5055}
+      - VOICE_STT_MODEL=${VOICE_STT_MODEL:-large-v3-turbo}
       - VOICE_STT_VRAM_MB=${VOICE_STT_VRAM_MB:-2150}
       - VOICE_TTS_CACHE_GB=${VOICE_TTS_CACHE_GB:-5}
       - VOICE_STT_IDLE_SECONDS=${VOICE_STT_IDLE_SECONDS:-600}
@@ -189,6 +192,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
       - PYTHONUNBUFFERED=1
+      - SR_MONITOR_HOST=0.0.0.0  # inside the container; published on 127.0.0.1:8001 only
     deploy:
       resources:
         reservations:

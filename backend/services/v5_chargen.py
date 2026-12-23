@@ -1300,6 +1300,23 @@ def check_advantage_rows(meta: Any, rows: Any, catalog: Any, settings: Any = Non
     return p.items
 
 
+def check_added_rows(meta: Any, rows: List[Any], added: List[dict], catalog: Any) -> List[Dict[str, Any]]:
+    """
+    check_repeats and _check_exclusions for a sheet that gains Advantage rows after creation: `rows`
+    are all its Advantage rows as they will be, `added` the new ones among them (the same objects).
+    A pair the sheet already had is not reported again.
+    """
+    p, before = _Problems(), _Problems()
+    cat = _Catalog(catalog)
+    meta = meta if isinstance(meta, dict) else {}
+    sh = _Sheet({"wod_meta": {**meta, "advantages": rows}}, cat)
+    check_repeats(p, cat, sh.advantages, sh.flaws, added, sh.clan)
+    _check_exclusions(before, _Sheet({"wod_meta": meta}, cat), cat)
+    now = _Problems()
+    _check_exclusions(now, sh, cat)
+    return p.items + [x for x in now.items if x not in before.items]
+
+
 def advantage_entries(meta: Any, rows: Any, catalog: Any) -> List[Optional[dict]]:
     """The catalog entry (advantages.json / loresheets.json) each named Advantage row is, found
     the way validate_creation finds it (id, else name or alias; the clan's own first), or None."""

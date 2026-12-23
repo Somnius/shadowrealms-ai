@@ -5,7 +5,7 @@
 #   scripts/sr-backup.sh create [--tag TAG] [--no-voice] [--with-secrets]
 #   scripts/sr-backup.sh list
 #   scripts/sr-backup.sh verify NAME
-#   scripts/sr-backup.sh restore NAME --yes
+#   scripts/sr-backup.sh restore NAME --yes [--no-pre-backup]
 #   scripts/sr-backup.sh prune [KEEP]        keep the newest KEEP nightly backups (default 7)
 #
 # A backup is one .tar in SR_BACKUP_DIR (native: SR_HOME/backups, Docker: ./data/backups) with:
@@ -18,7 +18,9 @@
 # The spoken-line cache isn't kept: it is made again on demand.
 #
 # Restore is only done here, never from the admin panel: it first makes a "pre-restore" backup,
-# stops the site, restores the database and ChromaDB, and starts the site again.
+# stops the site, restores the database and ChromaDB, and starts the site again. The database is
+# replaced whole: tables the backup doesn't have (from a newer version) are dropped.
+# --no-pre-backup skips the first step, for a database that is too damaged to be dumped.
 # The install comes from SR_MODE in .env (./site.sh mode), like site.sh. See docs/BACKUPS.md.
 
 set -euo pipefail
@@ -26,6 +28,7 @@ umask 077
 
 ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 cd "$ROOT"
+SELF="$ROOT/scripts/sr-backup.sh"   # not $0: a relative path stops working after the cd
 SR_HOME="${SR_HOME:-${SR_NATIVE_HOME:-$HOME/.local/share/shadowrealms}}"
 # KEY=value from the settings file, like native/render_env.py reads it ("export " and quotes allowed)
 get() {
@@ -37,7 +40,7 @@ MODE="${MODE:-docker}"
 if [ "$MODE" = native ]; then
   SETTINGS="$SR_HOME/settings.env"
   PGBIN="$SR_HOME/runtime/pgsql/bin"
-  PGPORT="$(sed -n "s/^export SR_PG_PORT=//p" "$SR_HOME/run/ports.env" 2>/dev/null | tr -d "'" | tail -1)"
+  PGPORT="$(sed -n "s/^export SR_PG_PORT=//p" "$SR_HOME/run/ports.env" 2>/dev/null | tr -d "'" | tail -1 || true)"
   PGPORT="${PGPORT:-$(get SR_PG_PORT)}"; PGPORT="${PGPORT:-5432}"
   CHROMA_DIR="$SR_HOME/data/chroma"
   FILES_BASE="$SR_HOME/data"; FILES=(voice-cache/clips chronicle_archive)
@@ -68,11 +71,40 @@ pg_version() {
   else docker compose exec -T postgresql postgres --version | awk '{print $3}'; fi
 }
 
+# tar in the data folder. On Docker through a one-off backend container (root), also when the site is
+# stopped: the archives are root's with mode 0700 and the voice clips belong to the speech container.
+files_tar() {
+  if [ "$MODE" = native ]; then tar -C "$FILES_BASE" "$@"
+  else docker compose run --rm --no-deps -T --entrypoint tar backend --numeric-owner -C /app/data "$@"; fi
+}
+
+# the first place restore has to write to but can't, or nothing
+files_unwritable() {
+  local f
+  if [ "$MODE" = native ]; then
+    [ -w "$FILES_BASE" ] || { echo "$FILES_BASE"; return 0; }
+    for f in "${FILES[@]}"; do
+      [ -e "$FILES_BASE/$f" ] || continue
+      f=$(find "$FILES_BASE/$f" -type d ! -writable -print -quit 2>/dev/null || true)
+      [ -z "$f" ] || { echo "$f"; return 0; }
+    done
+  fi
+  f="$INVITES"; [ -e "$f" ] || f=$(dirname "$f")
+  [ -w "$f" ] || echo "$f"
+}
+
+# NAME PID: the pid is still the process native/sr-native.sh started, not another one that got the
+# same number after a reboot (run/NAME.start holds its boot id and start time; older installs have none)
+pid_is_ours() {
+  [ -f "$SR_HOME/run/$1.start" ] || return 0
+  [ "$(cat "$SR_HOME/run/$1.start")" = "$(cat /proc/sys/kernel/random/boot_id) $(sed 's/^.*) //' "/proc/$2/stat" 2>/dev/null | cut -d' ' -f20)" ]
+}
+
 # ChromaDB is paused (not stopped) while its files are copied, and always resumed.
 chroma_pause() {
   if [ "$MODE" = native ]; then
     local p; p=$(cat "$SR_HOME/run/chroma.pid" 2>/dev/null || true)
-    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null && kill -STOP "$p"; then echo "$p" >"$WORK/.chroma-paused"; return 0; fi
+    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null && pid_is_ours chroma "$p" && kill -STOP "$p"; then echo "$p" >"$WORK/.chroma-paused"; return 0; fi
   else
     docker compose pause chromadb >/dev/null 2>&1 && { touch "$WORK/.chroma-paused"; return 0; }
   fi
@@ -114,7 +146,7 @@ create() {
   [ -d "$CHROMA_DIR" ] && { chroma_pause; tar -C "$CHROMA_DIR" -czf "$WORK/chroma.tar.gz" .; chroma_resume; }
   if [ "$voice" = 1 ]; then
     local have=(); for f in "${FILES[@]}"; do [ -e "$FILES_BASE/$f" ] && have+=("$f"); done
-    [ ${#have[@]} -eq 0 ] || tar -C "$FILES_BASE" -czf "$WORK/files.tar.gz" "${have[@]}"
+    [ ${#have[@]} -eq 0 ] || files_tar -czf - "${have[@]}" </dev/null >"$WORK/files.tar.gz"
   fi
   [ -f "$INVITES" ] && cp "$INVITES" "$WORK/invites.json"
   [ "$secrets" = 1 ] && cp "$SETTINGS" "$WORK/secrets.env"
@@ -171,58 +203,81 @@ site_ctl() {
   else ./site.sh "$1"; fi
 }
 
-# waits (up to 60 s) until the native backend, speech and ChromaDB processes are gone
-wait_stopped() {
-  [ "$MODE" = native ] || return 0
-  local n p alive
-  for _ in $(seq 120); do
-    alive=0
-    for n in backend speech chroma; do
-      p=$(cat "$SR_HOME/run/$n.pid" 2>/dev/null || true)
-      [ -n "$p" ] && kill -0 "$p" 2>/dev/null && alive=1
+# starts PostgreSQL alone when it isn't running (a restore also works on a stopped site)
+pg_up() {
+  if [ "$MODE" = native ]; then
+    "$PGBIN/pg_ctl" -D "$SR_HOME/data/pg" status >/dev/null 2>&1 \
+      || "$PGBIN/pg_ctl" -D "$SR_HOME/data/pg" -l "$SR_HOME/logs/postgres.log" -o "-p $PGPORT" -w start >/dev/null
+  else
+    docker compose up -d postgresql >/dev/null
+    for _ in $(seq 30); do
+      docker compose exec -T postgresql sh -c 'pg_isready -U "$POSTGRES_USER"' >/dev/null 2>&1 && return 0
+      sleep 1
     done
-    [ $alive = 0 ] && return 0
-    sleep 0.5
-  done
-  return 1
+    return 1
+  fi
 }
 
 restore() {
-  local name="${1:-}"; need_name "$name"
-  [ "${2:-}" = --yes ] || die "restore replaces the database and ChromaDB: run it with --yes"
+  local name="${1:-}" yes=0 pre_backup=1; need_name "$name"; shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --yes) yes=1 ;;
+      --no-pre-backup) pre_backup=0 ;;
+      "") ;;
+      *) die "unknown option: $1" ;;
+    esac
+    shift
+  done
+  [ $yes = 1 ] || die "restore replaces the database and ChromaDB: run it with --yes"
   # 1. everything is checked and unpacked before the site is touched
   verify "$name" >/dev/null || die "$name doesn't pass verify"
   local t; t=$(mktemp -d "$DIR/.restore.XXXXXX")
   tar -C "$t" -xf "$DIR/$name"
   read -r was_install was_pg < <(python3 -c 'import json,sys;m=json.load(open(sys.argv[1]));print(m["install"],m["postgres"].split(".")[0])' "$t/manifest.json")
   [ "$was_install" = "$MODE" ] || { rm -rf "$t"; die "$name is from the $was_install install, this is $MODE"; }
+  pg_up || { rm -rf "$t"; die "PostgreSQL doesn't start, nothing was changed"; }
   [ "$(pg_version | cut -d. -f1)" = "$was_pg" ] || { rm -rf "$t"; die "$name is from PostgreSQL $was_pg, this server is $(pg_version)"; }
   if [ -f "$t/chroma.tar.gz" ]; then mkdir "$t/chroma" && tar -C "$t/chroma" -xzf "$t/chroma.tar.gz"; fi
+  # the ChromaDB folder is swapped by renaming it, which needs its parent (on Docker it can be root's)
+  if [ -d "$t/chroma" ] && [ ! -w "$(dirname "$CHROMA_DIR")" ]; then
+    rm -rf "$t"; die "$(dirname "$CHROMA_DIR") isn't writable by $(id -un), nothing was changed (sudo chown $(id -un) it)"
+  fi
+  local bad; bad=$(files_unwritable)
+  [ -z "$bad" ] || { rm -rf "$t"; die "$bad isn't writable by $(id -un), nothing was changed"; }
+  if [ -f "$t/files.tar.gz" ]; then
+    files_tar -tzf - <"$t/files.tar.gz" >/dev/null || { rm -rf "$t"; die "the voice clips and archives can't be unpacked, nothing was changed"; }
+  fi
   # 2. a backup of what's there now, or no restore
-  local pre; pre=$("$0" create --tag pre-restore) || { rm -rf "$t"; die "the pre-restore backup failed, nothing was changed"; }
-  pre=${pre%% *}
-  echo "pre-restore backup: $pre"
+  local pre="" undo=""
+  if [ $pre_backup = 1 ]; then
+    pre=$("$SELF" create --tag pre-restore) \
+      || { rm -rf "$t"; die "the pre-restore backup failed, nothing was changed (--no-pre-backup restores without it)"; }
+    pre=${pre%% *}
+    echo "pre-restore backup: $pre"
+    undo=" Undo with: scripts/sr-backup.sh restore $pre --yes"
+  fi
   # 3. from here on a failure says where it stopped and starts the site again
   local step="stopping the site"
-  trap 'echo "sr-backup: restore failed while $step. Undo with: scripts/sr-backup.sh restore $pre --yes" >&2; rm -rf "$t"; site_ctl start >/dev/null 2>&1 || true' ERR
+  trap 'echo "sr-backup: restore failed while $step.$undo" >&2; rm -rf "$t"; site_ctl start >/dev/null 2>&1 || true' ERR
   set -E
   site_ctl stop
-  wait_stopped || { step="waiting for the site to stop"; false; }
   step="restoring the database"
+  pg_up
+  # The whole schema is dropped first: pg_restore --clean only drops what the dump has, and fails on
+  # a table added since (its foreign keys). The SQL is written out whole before psql sees any of it,
+  # and it is one transaction, so a failure leaves the database as it was.
   if [ "$MODE" = native ]; then
-    "$PGBIN/pg_ctl" -D "$SR_HOME/data/pg" status >/dev/null 2>&1 \
-      || "$PGBIN/pg_ctl" -D "$SR_HOME/data/pg" -l "$SR_HOME/logs/postgres.log" -o "-p $PGPORT" -w start >/dev/null
-    PGPASSWORD="$(get POSTGRES_PASSWORD)" "$PGBIN/pg_restore" -h 127.0.0.1 -p "$PGPORT" -U "$PGUSER_" -d "$PGDB_" \
-      --clean --if-exists --single-transaction --no-owner "$t/db.dump"
+    { echo 'SET client_min_messages = warning; BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'
+      "$PGBIN/pg_restore" --no-owner -f - "$t/db.dump"
+      echo 'COMMIT;'; } >"$t/restore.sql"
+    PGPASSWORD="$(get POSTGRES_PASSWORD)" "$PGBIN/psql" -q -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$PGPORT" -U "$PGUSER_" -d "$PGDB_" \
+      -f "$t/restore.sql" >/dev/null
   else
-    docker compose up -d postgresql >/dev/null
-    local ok=0
-    for _ in $(seq 30); do
-      docker compose exec -T postgresql sh -c 'pg_isready -U "$POSTGRES_USER"' >/dev/null 2>&1 && { ok=1; break; }
-      sleep 1
-    done
-    [ $ok = 1 ] || false
-    docker compose exec -T postgresql sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --single-transaction --no-owner' <"$t/db.dump"
+    { echo 'SET client_min_messages = warning; BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'
+      docker compose exec -T postgresql pg_restore --no-owner -f - <"$t/db.dump"
+      echo 'COMMIT;'; } >"$t/restore.sql"
+    docker compose exec -T postgresql sh -c 'psql -q -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f -' <"$t/restore.sql" >/dev/null
   fi
   step="putting ChromaDB back"
   local old=""
@@ -232,7 +287,7 @@ restore() {
     mv "$t/chroma" "$CHROMA_DIR"
   fi
   step="putting the files back"
-  [ -f "$t/files.tar.gz" ] && tar -C "$FILES_BASE" -xzf "$t/files.tar.gz"
+  [ -f "$t/files.tar.gz" ] && files_tar -xzf - <"$t/files.tar.gz"
   [ -f "$t/invites.json" ] && cp "$t/invites.json" "$INVITES"
   step="starting the site"
   trap - ERR
@@ -256,7 +311,7 @@ case "${1:-}" in
   create) shift; create "$@" ;;
   list) list ;;
   verify) verify "${2:-}" ;;
-  restore) restore "${2:-}" "${3:-}" ;;
+  restore) shift; restore "$@" ;;
   prune) prune "${2:-}" ;;
-  *) sed -n '3,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '3,24p' "$SELF" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

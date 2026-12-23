@@ -295,6 +295,10 @@ def generate_for_role(
     attempts: List[Dict[str, str]] = []
     deadline = time.monotonic() + budget_s if budget_s else None
     overflowed = False
+    # The cooldown is there to move on to the next model quickly; when every model of the
+    # chain is cooling down there is no next one, so they are tried again instead of refusing.
+    now = time.monotonic()
+    use_cooldown = len(chain) > 1 and not all(_load_failed_until.get(pm, 0) > now for pm in chain)
     for provider_name, model in chain:
         if overflowed and provider_name == "ollama":
             # Ollama's default context is smaller than LM Studio's: it would silently drop
@@ -303,7 +307,7 @@ def generate_for_role(
                              "error": "skipped: prompt too long for its context"})
             continue
         until = _load_failed_until.get((provider_name, model), 0)
-        if until > time.monotonic() and len(chain) > 1:
+        if until > time.monotonic() and use_cooldown:
             attempts.append({"provider": provider_name, "model": model,
                              "error": f"skipped: failed to load less than {LOAD_FAILURE_COOLDOWN_SEC}s ago"})
             continue
@@ -322,6 +326,7 @@ def generate_for_role(
                 provider = builder(provider_name)
                 text = provider.generate(msgs, {**attempt_params, "model": model})
                 ms = int((time.monotonic() - t0) * 1000)
+                _load_failed_until.pop((provider_name, model), None)
                 if attempts:
                     logger.warning("AI role %s answered by fallback %s/%s after: %s", role, provider_name, model, attempts)
                 return {"text": text, "provider": provider_name, "model": model, "role": role,

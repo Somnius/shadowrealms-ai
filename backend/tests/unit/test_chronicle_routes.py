@@ -67,6 +67,21 @@ def test_who_may_read_and_export(api):
     assert api("GET", "/api/campaigns/99/chronicle", ADMIN).status_code == 404
 
 
+def test_a_refused_update_still_starts_the_writer(api, monkeypatch):
+    """A job left running by a dead worker: Update gets 409, and this worker must pick the job up."""
+    calls = []
+    monkeypatch.setattr(cj, "ensure_worker", lambda: calls.append(1) or True)
+    monkeypatch.setattr(cj, "_pg", lambda: True)
+    jid = api("POST", "/api/campaigns/10/chronicle/jobs", ST, {}).get_json()["job"]["id"]
+    calls.clear()
+    r = api("POST", "/api/campaigns/10/chronicle/jobs", ST, {})
+    assert (r.status_code, r.get_json()["error"]) == (409, "job_running")
+    assert calls
+    calls.clear()
+    api("DELETE", f"/api/campaigns/10/chronicle/jobs/{jid}", ST)
+    assert calls
+
+
 def test_update_permissions_and_limits(api, monkeypatch):
     assert api("POST", "/api/campaigns/10/chronicle/jobs", ST, {}).status_code == 503  # SQLite: no writer
     assert api.raw.execute("SELECT COUNT(*) FROM chronicle_jobs").fetchone()[0] == 0

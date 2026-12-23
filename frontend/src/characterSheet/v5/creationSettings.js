@@ -75,3 +75,31 @@ export function settingsForCampaign(campaigns, campaignId) {
   const c = (campaigns || []).find((x) => String(x.id) === String(campaignId));
   return normalizeCreationSettings(c?.creation_settings);
 }
+
+/** The server's creation_override reason limit (backend/routes/characters.py). */
+export const CREATION_OVERRIDE_REASON_MAX = 500;
+
+/**
+ * Who the server lets create a sheet outside the creation rules (creation_override): site staff
+ * and the chronicle's Storyteller; without a chronicle (a ghoul whose domitor has none) an admin.
+ */
+export function canOverrideCreation(user, campaign) {
+  if (!user) return false;
+  if (!campaign) return user.role === 'admin';
+  return user.role === 'admin' || user.role === 'helper' || (campaign.created_by != null && String(campaign.created_by) === String(user.id));
+}
+
+/** Whether a forge sheet has a row outside the catalog (the server's custom_row). */
+export function hasCustomRow(sheet) {
+  return [...(sheet?.advantages || []), ...(sheet?.flaws || [])].some((r) => r && r.custom);
+}
+
+/**
+ * A forge's own check of its custom rows, in the active language's terms ('player' / 'reason' /
+ * null): a player's sheet with one is always refused, a Storyteller's needs the override reason.
+ */
+export function customRowProblem(sheet, canOverride, reason) {
+  if (!hasCustomRow(sheet)) return null;
+  if (!canOverride) return 'player';
+  return String(reason || '').trim() ? null : 'reason';
+}

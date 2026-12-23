@@ -11,10 +11,11 @@ docs/CHARACTER_SHEET_BLOCKS.md and services/character_sheet_v5.py.
 from __future__ import annotations
 
 import json
+import math
 import re
 from typing import Any, Dict, Iterable, List, Optional
 
-from services.character_sheet_v5 import ghoul_feeding
+from services.character_sheet_v5 import V5_SKILLS, ghoul_feeding
 from services.classic_ghoul import BLOOD_BOND_DRINKS, ghoul_pool, kind_label
 from services.rules_edition import edition_of
 
@@ -70,7 +71,7 @@ def _num(v: Any) -> Optional[int]:
     if isinstance(v, int):
         return v
     if isinstance(v, float):
-        return int(v)
+        return int(v) if math.isfinite(v) else None
     if isinstance(v, str) and v.strip().lstrip("-").isdigit():
         return int(v.strip())
     return None
@@ -122,7 +123,7 @@ def _named_list(items: Any, dots_keys=("dots", "level", "rating", "points", "val
     return ", ".join(parts)
 
 
-def _attributes_lines(attrs: Dict[str, Any], groups) -> List[str]:
+def _attributes_lines(attrs: Dict[str, Any], groups, extras: bool = True) -> List[str]:
     lines = []
     known = set()
     for gname, keys in groups:
@@ -131,7 +132,7 @@ def _attributes_lines(attrs: Dict[str, Any], groups) -> List[str]:
         if s:
             lines.append(f"  {gname}: {s}")
     rest = {k: v for k, v in attrs.items() if k not in known and _num(v) is not None}
-    if rest:
+    if rest and extras:
         lines.append(f"  Other: {_rated(rest)}")
     return lines
 
@@ -159,7 +160,7 @@ def _v5_skills_lines(skills: Dict[str, Any]) -> List[str]:
     for group in ("physical", "social", "mental"):
         g = skills.get(group)
         if isinstance(g, dict):
-            s = _rated(g)
+            s = _rated(g, V5_SKILLS[group])  # the V5 Skills only: the list is fixed
             if s:
                 lines.append(f"  {_label(group)}: {s}")
     sp = skills.get("specialties")
@@ -420,7 +421,12 @@ def _v5_meta_lines(meta: Dict[str, Any]) -> List[str]:
         t = _track(meta.get(k))
         if t:
             lines.append(f"{_label(k)}: {t}")
-    disc = _named_list(meta.get("disciplines"))
+    # Named rows with a `level` only: those are the ones the V5 creation check counted.
+    discs = meta.get("disciplines") if isinstance(meta.get("disciplines"), list) else []
+    disc = _named_list(
+        [d for d in discs if isinstance(d, dict) and d.get("name") and (_num(d.get("level")) or 0) > 0],
+        dots_keys=("level",),
+    )
     if disc:
         lines.append(f"Disciplines: {disc}")
     rit = _named_list(meta.get("rituals"))
@@ -432,6 +438,12 @@ def _v5_meta_lines(meta: Dict[str, Any]) -> List[str]:
     fl = _named_list(meta.get("flaws"))
     if fl:
         lines.append(f"Flaws: {fl}")
+    for label, key in (("Thin-blood Merits", "thin_blood_merits"), ("Thin-blood Flaws", "thin_blood_flaws")):
+        rows = meta.get(key) if isinstance(meta.get(key), list) else []
+        names = [_clean(n) for n in (r.get("name") if isinstance(r, dict) else r for r in rows[:MAX_LIST_ITEMS])
+                 if isinstance(n, str) and n.strip()]
+        if names:
+            lines.append(f"{label}: {', '.join(names)}")
     lines.extend(_touchstone_lines(meta))
     tenets = meta.get("chronicle_tenets")
     if tenets:
@@ -467,7 +479,9 @@ def format_character_for_prompt(row: Dict[str, Any], edition: str = "classic", r
     lines.extend(_v5_meta_lines(meta) if edition == "v5" else _classic_meta_lines(meta))
 
     if attrs:
-        a_lines = _attributes_lines(attrs, V5_ATTRIBUTE_GROUPS if edition == "v5" else CLASSIC_ATTRIBUTE_GROUPS)
+        a_lines = _attributes_lines(
+            attrs, V5_ATTRIBUTE_GROUPS if edition == "v5" else CLASSIC_ATTRIBUTE_GROUPS, extras=edition != "v5"
+        )
         if a_lines:
             lines.append("Attributes:")
             lines.extend(a_lines)
@@ -477,6 +491,12 @@ def format_character_for_prompt(row: Dict[str, Any], edition: str = "classic", r
             lines.append("Skills:" if edition == "v5" else "Abilities:")
             lines.extend(s_lines)
 
+    creation = meta.get("creation") if isinstance(meta.get("creation"), dict) else {}
+    if edition == "v5" and isinstance(mf, dict) and (
+        meta.get("advantages") or meta.get("flaws") or creation.get("validated") is True
+    ):
+        # The entries only copy wod_meta's rows (listed above), and the creation check doesn't read them.
+        mf = {"notes": mf.get("notes")}
     mfl = _merits_flaws_line(mf)
     if mfl:
         lines.append(f"Merits/Flaws: {mfl}")

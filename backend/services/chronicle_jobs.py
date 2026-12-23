@@ -41,6 +41,7 @@ STALE_JOB_S = 60
 FALLBACK_SECONDS_PER_NIGHT = 6.0
 ACTIVE = ("queued", "waiting", "running")
 ADVISORY_CLASS = 7317  # pg_advisory_lock(class, campaign_id): one writer per chronicle
+ADVISORY_CREATE_CLASS = 7318  # pg_advisory_xact_lock(class, campaign_id): one create_job at a time per chronicle
 
 _LOBBY_NAMES = ("out of character lobby", "ooc lobby", "ooc chat", "💬 ooc chat", "out of character")
 
@@ -229,14 +230,25 @@ def room_names(cursor, campaign_id: int) -> List[str]:
 def chronicle_lang(cursor, campaign: Dict[str, Any], rows: Optional[List[Dict[str, Any]]] = None) -> str:
     if campaign.get("language") in cd.LANGS:
         return campaign["language"]
+    story = [r for r in rows or [] if cd._kind({**r, "character_name": "x"}) == "story"]
+    if story:
+        return cd.chronicle_language(None, story)
+    # readers follow the language the story was last written in: the writer (which passes rows)
+    # decides it from every message, and the last 500 alone can point the other way. The writer
+    # does the same when no story message is left to decide from.
+    cursor.execute(
+        "SELECT lang FROM chronicle_digests WHERE campaign_id = %s AND kind = 'final' AND era = 0 "
+        "AND translated_from IS NULL ORDER BY written_at DESC LIMIT 1", (campaign["id"],))
+    written = cursor.fetchone()
+    if written and written.get("lang") in cd.LANGS:
+        return written["lang"]
     if rows is None:
         cursor.execute(
             "SELECT lang, content, message_type, role, ai_message_kind, speaker_mode FROM messages "
             "WHERE campaign_id = %s ORDER BY id DESC LIMIT 500",
             (campaign["id"],),
         )
-        rows = cursor.fetchall()
-    story = [r for r in rows if cd._kind({**r, "character_name": "x"}) == "story"]
+        story = [r for r in cursor.fetchall() if cd._kind({**r, "character_name": "x"}) == "story"]
     return cd.chronicle_language(None, story)
 
 
@@ -365,9 +377,21 @@ def edit_state(digest: Optional[Dict[str, Any]]) -> Dict[str, Any]:
             "edited_at": at.isoformat() if at else None}
 
 
+def edit_base(digest: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The digest hash the text in the edit box stands on: the copy's own base when there is one,
+    else the generated digest's. The panel sends it back with the save."""
+    if not digest:
+        return None
+    if digest.get("_edited_markdown") and digest.get("_edited_from"):
+        return digest["_edited_from"]
+    return digest.get("_hash")
+
+
 def save_edit(cursor, campaign_id: int, lang: str, markdown: Optional[str], user_id: int,
-              keep: bool = False) -> bool:
+              keep: bool = False, base: Optional[str] = None) -> bool:
     """Save (markdown), keep the edit over a newer digest (keep=True), or drop it (markdown None).
+    `base` is the digest hash the text was opened from, so a story written again while the box was
+    open still shows as newer; without it the current digest counts as the base.
     False when there is no written digest to edit."""
     cursor.execute(
         "SELECT id, source_hash FROM chronicle_digests WHERE campaign_id = %s AND kind = 'final' AND era = 0 "
@@ -383,7 +407,7 @@ def save_edit(cursor, campaign_id: int, lang: str, markdown: Optional[str], user
     else:
         cursor.execute("UPDATE chronicle_digests SET edited_markdown = %s, edited_by = %s, edited_at = %s, "
                        "edited_from_hash = %s WHERE id = %s",
-                       (markdown, user_id, datetime.now(), row["source_hash"], row["id"]))
+                       (markdown, user_id, datetime.now(), base or row["source_hash"], row["id"]))
     return True
 
 
@@ -517,6 +541,9 @@ def create_job(cursor, campaign_id: int, user_id: int, scope: str = "update",
         raise JobRefused("bad_scope", 400)
     if scope == "translate" and lang not in cd.LANGS:
         raise JobRefused("bad_lang", 400)
+    if _pg():
+        # two requests at once would both see no active job; the second waits here for the first commit
+        cursor.execute("SELECT pg_advisory_xact_lock(%s, %s)", (ADVISORY_CREATE_CLASS, int(campaign_id)))
     cursor.execute(
         "SELECT id FROM chronicle_jobs WHERE campaign_id = %s AND status IN ('queued', 'waiting', 'running')",
         (campaign_id,),
@@ -632,12 +659,24 @@ def is_length_cut(err) -> bool:
     return "finish_reason=length" in str(err or "")
 
 
+def is_night_too_big(err) -> bool:
+    """The night's own trouble (its answer or its prompt does not fit), not a model that is down."""
+    from services.storyteller_prompt import is_context_overflow
+
+    return is_length_cut(err) or is_context_overflow(err)
+
+
 class JobCancelled(Exception):
     pass
 
 
 class NightFailed(Exception):
-    pass
+    """skip=True: the trouble is this night's own (too long, no usable answer), so the run goes on
+    with the other nights; False: the model itself is not answering, so the run stops."""
+
+    def __init__(self, code: str, skip: bool = False):
+        super().__init__(code)
+        self.skip = skip
 
 
 # ---------------------------------------------------------------------------------------------
@@ -728,7 +767,7 @@ class Runner:
         self.model = res.get("model") or self.model
         return res["text"]
 
-    def _write_part(self, ch, lines, split_left=1):
+    def _write_part(self, ch, lines, split_left=3):
         from services.ai_providers import ProviderError
         from services.storyteller_prompt import is_context_overflow
 
@@ -739,7 +778,8 @@ class Runner:
             cut = is_length_cut(e)
             if not (cut or is_context_overflow(e)) or split_left <= 0 or len(lines) < 2:
                 logger.warning("chronicle %s: night %s failed: %s", self.cid, ch["key"], e)
-                raise NightFailed("context" if is_context_overflow(e) else "model_failed") from e
+                raise NightFailed("context" if is_context_overflow(e) else "model_failed",
+                                  skip=is_night_too_big(e)) from e
             if not cut:  # the context is full (maybe a live Storyteller prompt): wait, then smaller
                 logger.warning("chronicle %s: context exceeded on %s; waiting, then splitting the night", self.cid, ch["key"])
                 self._wait(overflow_wait_seconds())
@@ -747,12 +787,17 @@ class Runner:
         ids = [ln["id"] for ln in lines]
         chapter, problems = cd.check_chapter(raw, ids, self.names, self.lang, self.places)
         if problems:
-            again = self._call(cd.retry_messages(msgs, raw, problems, self.lang), cd.CHAPTER_MAX_TOKENS, "chapter", cd.CHAPTER_SCHEMA)
+            try:
+                again = self._call(cd.retry_messages(msgs, raw, problems, self.lang), cd.CHAPTER_MAX_TOKENS, "chapter", cd.CHAPTER_SCHEMA)
+            except ProviderError as e:
+                if not is_night_too_big(e):
+                    raise
+                again = ""  # the first answer stands, if it was usable
             chapter2, problems2 = cd.check_chapter(again, ids, self.names, self.lang, self.places)
             if chapter2 is not None and (chapter is None or len(problems2) <= len(problems)):
                 chapter, problems = chapter2, problems2
         if chapter is None:
-            raise NightFailed("no_json")
+            raise NightFailed("no_json", skip=True)
         if "mixed_script" in problems:
             chapter = cd.strip_foreign(chapter)
         if "language" in problems:
@@ -816,6 +861,9 @@ class Runner:
             left -= step
 
     def write_night(self, ch):
+        from services.ai_providers import ProviderError
+        from services.storyteller_prompt import is_context_overflow
+
         mat = ch["material"]
         budget = cd.prompt_budget(self.ctx, cd.CHAPTER_MAX_TOKENS, storyteller_reserve())
         parts = [self._write_part(ch, p) for p in cd.split_lines(mat["lines"], budget)]
@@ -823,8 +871,13 @@ class Runner:
         chapter["title"] = self._title(ch, chapter)
         chapter["events"] = cd.inject_rolls(chapter.get("events") or [], mat["lines"], self.lang)
         if mat["hidden"]:
-            raw = self._call(cd.notes_messages(self.lang, mat["hidden"], self.names), cd.NOTES_MAX_TOKENS,
-                             "notes", cd.NOTES_SCHEMA)
+            try:
+                raw = self._call(cd.notes_messages(self.lang, mat["hidden"], self.names), cd.NOTES_MAX_TOKENS,
+                                 "notes", cd.NOTES_SCHEMA)
+            except ProviderError as e:
+                if not is_night_too_big(e):
+                    raise
+                raise NightFailed("context" if is_context_overflow(e) else "model_failed", skip=True) from e
             notes = cd.check_notes(raw, [ln["id"] for ln in mat["hidden"]])
             chapter["st_notes"] = cd.inject_rolls(notes, mat["hidden"], self.lang)
         chapter["visibility"] = ch["visibility"]
@@ -893,6 +946,77 @@ class Runner:
 
     # -- digests -------------------------------------------------------------------------------
 
+    def _drop_deleted_story(self, plan_):
+        """Too few story messages (the chat was deleted): nights that are gone go in both languages,
+        since the few messages left can point to another language than the story's. Where no written
+        night is left, the old story must not stay in exports and the Storyteller's memory. An edit
+        copy is kept, on an empty digest."""
+        cur = self.conn.cursor()
+        fresh = {c["key"] for c in plan_["chapters"] if c["kind"] == "lobby" or not c.get("empty")}
+        for lang in cd.LANGS:
+            left = False
+            for c in stored_chapters(cur, self.cid, lang):
+                if c["key"] not in fresh:
+                    cur.execute("DELETE FROM chronicle_chapters WHERE id = %s", (c["row_id"],))
+                elif c["kind"] == "story":
+                    left = True
+            if not left:
+                final = stored_digest(cur, self.cid, lang)
+                cur.execute("DELETE FROM chronicle_digests WHERE campaign_id = %s AND edited_markdown IS NULL "
+                            "AND ((lang = %s AND translated_from IS NULL) OR translated_from = %s)", (self.cid, lang, lang))
+                if final and final.get("_edited_markdown") and (final.get("so_far") or final.get("tldr") or final.get("st_so_far")):
+                    empty = {"tldr": "", "so_far": [], "threads_open": [], "st_so_far": [], "rooms": [], "nights_total": 0}
+                    self._save_digest("final", 0, empty, cd.final_hash([], lang), lang=lang)
+            self.conn.commit()
+        self._mark_current()
+
+    def _mark_current(self):
+        """Readers follow the newest final digest (chronicle_lang): when this run's language has one that
+        needed no writing but the other language's is newer, it gets this run's time."""
+        cur = self.conn.cursor()
+        cur.execute("SELECT lang FROM chronicle_digests WHERE campaign_id = %s AND kind = 'final' AND era = 0 "
+                    "AND translated_from IS NULL ORDER BY written_at DESC LIMIT 1", (self.cid,))
+        newest = cur.fetchone()
+        if newest and newest["lang"] != self.lang:
+            cur.execute("UPDATE chronicle_digests SET written_at = %s WHERE campaign_id = %s AND kind = 'final' AND era = 0 "
+                        "AND lang = %s AND translated_from IS NULL", (datetime.now(), self.cid, self.lang))
+            self.conn.commit()
+
+    def _digest_call(self, *args):
+        """_call for the digests: "" when the answer is cut or the prompt doesn't fit, so the caller's
+        fallback is written. The same call would fail on every Update and the story never appear."""
+        from services.ai_providers import ProviderError
+
+        for again in (True, False):
+            try:
+                return self._call(*args)
+            except ProviderError as e:
+                if not is_night_too_big(e):
+                    raise
+                logger.warning("chronicle %s: %s answer not usable: %s", self.cid, args[2], e)
+                if is_length_cut(e) or not again:
+                    break
+                self._wait(overflow_wait_seconds())  # maybe a live Storyteller prompt filled the context
+        return ""
+
+    def _era(self, shown, split_left=2):
+        """One era's story: in halves when it can't be written whole, else the nights' own summaries."""
+        d = cd.check_era(self._digest_call(cd.era_messages(self.lang, shown, self.names, self.edition),
+                                           cd.ERA_MAX_TOKENS, "era", cd.ERA_SCHEMA))
+        if d:
+            return d
+        if split_left > 0 and len(shown) > 1:
+            mid = len(shown) // 2
+            a, b = self._era(shown[:mid], split_left - 1), self._era(shown[mid:], split_left - 1)
+            return {k: a[k] + b[k] for k in ("so_far", "threads_open")}
+        # no threads: which of the nights' threads are still open is not known here
+        return {"so_far": [p for _, c in shown for p in (c.get("chapter") or {}).get("summary") or []], "threads_open": []}
+
+    def _st_part(self, material):
+        """The Storyteller-only part, or its material as it is when the model gives no usable answer."""
+        return cd.check_st(self._digest_call(cd.st_messages(self.lang, material), cd.NOTES_MAX_TOKENS, "st",
+                                             cd.ST_SCHEMA)) or list(material)
+
     def write_digests(self, total_nights):
         cur = self.conn.cursor()
         stored = [c for c in stored_chapters(cur, self.cid, self.lang) if c["kind"] == "story"]
@@ -909,14 +1033,10 @@ class Runner:
                 era_digests.append(old)
                 continue
             shown = [(s, c) for s, c in era if c.get("visibility") != "st"]
-            d = {"so_far": [], "threads_open": []}
-            if shown:
-                raw = self._call(cd.era_messages(self.lang, shown, self.names, self.edition), cd.ERA_MAX_TOKENS,
-                                 "era", cd.ERA_SCHEMA)
-                d = cd.check_era(raw) or d
+            d = self._era(shown) if shown else {"so_far": [], "threads_open": []}
             mat = cd.st_material(era, self.lang)
             if mat:
-                d["st_so_far"] = cd.check_st(self._call(cd.st_messages(self.lang, mat), cd.NOTES_MAX_TOKENS, "st", cd.ST_SCHEMA))
+                d["st_so_far"] = self._st_part(mat)
             self._save_digest("era", i, d, h)
             era_digests.append(d)
         cur.execute("DELETE FROM chronicle_digests WHERE campaign_id = %s AND kind = 'era' AND lang = %s AND era >= %s",
@@ -929,13 +1049,14 @@ class Runner:
             if old.get("nights_total") != total_nights:
                 old["nights_total"] = total_nights
                 self._save_digest("final", 0, {k: v for k, v in old.items() if not k.startswith("_")}, fh)
+            self._mark_current()
             return
         self.progress.set(phase="joining")
         self.progress.tick(force=True)
         final = self._join([e for e in era_digests if e.get("so_far")])
         st = [p for e in era_digests for p in e.get("st_so_far") or []]
         if st and len(eras) > 1:
-            st = cd.check_st(self._call(cd.st_messages(self.lang, st), cd.NOTES_MAX_TOKENS, "st", cd.ST_SCHEMA)) or st
+            st = self._st_part(st)
         final["st_so_far"] = st
         final["rooms"] = rooms
         final["nights_total"] = total_nights
@@ -950,8 +1071,8 @@ class Runner:
         return self._join_once(eras)
 
     def _join_once(self, eras):
-        raw = self._call(cd.final_messages(self.lang, eras, self.names, self.edition), cd.JOIN_MAX_TOKENS,
-                         "digest", cd.FINAL_SCHEMA)
+        raw = self._digest_call(cd.final_messages(self.lang, eras, self.names, self.edition), cd.JOIN_MAX_TOKENS,
+                                "digest", cd.FINAL_SCHEMA)
         d = cd.check_era(raw)
         if not d:
             d = {"so_far": [p for e in eras for p in e["so_far"]],
@@ -986,17 +1107,26 @@ class Runner:
         self.progress.tick(force=True)
         if p["story_messages"] < cd.MIN_STORY_MESSAGES:
             self._sync_unwritten(p)
+            self._drop_deleted_story(p)
             return "done"
         if scope == "all":
             cur.execute("UPDATE chronicle_chapters SET source_hash = 'stale' WHERE campaign_id = %s", (self.cid,))
             self.conn.commit()
         t0 = self.clock()
+        failed = None
         for n, ch in enumerate(todo, 1):
             self.progress.set(night=n, tokens_night=0, tok_per_s=None)
             if not self.progress.tick(force=True):
                 raise JobCancelled()
-            chapter = self.write_night(ch)
-            self._save_chapter(ch, chapter)
+            try:
+                self._save_chapter(ch, self.write_night(ch))
+            except NightFailed as e:
+                if not e.skip:
+                    raise
+                # one night the model can't finish must not keep the later nights and the story
+                # so far unwritten: go on, and fail the job at the end
+                logger.warning("chronicle %s: night %s skipped (%s)", self.cid, ch["key"], e)
+                failed = failed or e
             done_s = self.clock() - t0
             per = done_s / n
             self.progress.set(nights_done=n)
@@ -1012,6 +1142,8 @@ class Runner:
             self.progress.set(seconds_per_night=round((self.clock() - t0) / len(todo), 2))
         self._sync_unwritten(p)
         self.write_digests(len(p["story"]))
+        if failed:
+            raise failed
         return "partial" if len(p["stale"]) > len(todo) else "done"
 
 
@@ -1240,11 +1372,14 @@ def claim(conn) -> Optional[Dict[str, Any]]:
     )
     for job in cur.fetchall():
         cid = int(job["campaign_id"])
+        # the lock first: a 'running' row that looks stale may still be written by another worker
+        # (a slow first token), and must not be marked 'waiting' under it
+        if not _try_lock(cur, cid):
+            continue
         if not is_quiet(cur, cid, now):
             cur.execute("UPDATE chronicle_jobs SET status = 'waiting', phase = 'waiting', updated_at = %s WHERE id = %s",
                         (now, job["id"]))
-            continue
-        if not _try_lock(cur, cid):
+            _unlock(cur, cid)
             continue
         cur.execute(
             "UPDATE chronicle_jobs SET status = 'running', phase = 'writing', started_at = COALESCE(started_at, %s), "
@@ -1264,6 +1399,12 @@ def _try_lock(cur, campaign_id: int) -> bool:
         return True
     cur.execute("SELECT pg_try_advisory_lock(%s, %s) AS ok", (ADVISORY_CLASS, int(campaign_id)))
     return bool((cur.fetchone() or {}).get("ok"))
+
+
+def _unlock(cur, campaign_id: int):
+    if _pg():
+        cur.execute("SELECT pg_advisory_unlock(%s, %s)", (ADVISORY_CLASS, int(campaign_id)))
+        cur.fetchone()
 
 
 _worker_lock = threading.Lock()

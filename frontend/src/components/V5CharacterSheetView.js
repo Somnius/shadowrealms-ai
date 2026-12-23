@@ -182,7 +182,7 @@ export default function V5CharacterSheetView({ character, onOpenSheet, onAddGhou
   const attrs = obj(character?.attributes);
   const sk = obj(character?.skills);
   const specialties = Array.isArray(sk.specialties) ? sk.specialties : [];
-  const disciplines = Array.isArray(wm.disciplines) ? wm.disciplines : [];
+  const disciplines = Array.isArray(wm.disciplines) ? wm.disciplines.filter((d) => d && typeof d === 'object') : [];
   const rituals = Array.isArray(wm.rituals) ? wm.rituals.filter((r) => r && r.name) : [];
   const advantages = Array.isArray(wm.advantages) ? wm.advantages.filter((a) => a && typeof a === 'object') : [];
   const flaws = Array.isArray(wm.flaws) ? wm.flaws.filter((a) => a && typeof a === 'object') : [];
@@ -192,7 +192,8 @@ export default function V5CharacterSheetView({ character, onOpenSheet, onAddGhou
       .filter((x) => x && String(x).trim())
       .map((name) => ({ name, flaw, thinBlood: true }));
   const thinBlood = [...thinRows(wm.thin_blood_merits, false), ...thinRows(wm.thin_blood_flaws, true)];
-  const touchstones = Array.isArray(wm.touchstones) ? wm.touchstones : [];
+  const touchstones = Array.isArray(wm.touchstones) ? wm.touchstones.filter((ts) => ts && typeof ts === 'object') : [];
+  const notes = String(obj(character?.merits_flaws).notes || '').trim();
   // Dots bought with starting experience, from wod_meta.experience.log: { 'skill:brawl': 1 }
   const experience = obj(wm.experience);
   const xpDots = {};
@@ -364,16 +365,19 @@ export default function V5CharacterSheetView({ character, onOpenSheet, onAddGhou
         <ResponsiveSheetBlock sectionId="v5-view-convictions" title={<Term id="convictions" />} accent={ACCENT}>
           {touchstones.map((ts, i) => (
             <p key={i} style={{ margin: '0 0 6px', color: 'var(--sr-bone-100)' }}>
-              <strong style={{ color: 'var(--sr-arcane-300)' }}>{ts.conviction}</strong> — {ts.name}
+              <strong style={{ color: 'var(--sr-arcane-300)' }}>{String(ts.conviction ?? '')}</strong> — {String(ts.name ?? '')}
             </p>
           ))}
           {p(t('sheet:v5.tenets', 'Chronicle tenets'), wm.chronicle_tenets)}
         </ResponsiveSheetBlock>
       ) : null}
 
-      {character?.background != null && String(character.background).trim() ? (
+      {String(character?.background || '').trim() || notes ? (
         <ResponsiveSheetBlock sectionId="v5-view-story" title={t('sheet:backgroundNotes', 'Background & notes')} accent={ACCENT}>
-          <p style={{ color: 'var(--sr-bone-100)', whiteSpace: 'pre-wrap', lineHeight: 1.55, margin: 0 }}>{String(character.background)}</p>
+          {String(character?.background || '').trim() ? (
+            <p style={{ color: 'var(--sr-bone-100)', whiteSpace: 'pre-wrap', lineHeight: 1.55, margin: '0 0 8px' }}>{String(character.background)}</p>
+          ) : null}
+          {notes ? <p style={{ color: 'var(--sr-bone-300)', whiteSpace: 'pre-wrap', margin: 0 }}>{notes}</p> : null}
         </ResponsiveSheetBlock>
       ) : null}
 

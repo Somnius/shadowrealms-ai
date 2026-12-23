@@ -116,6 +116,7 @@ export default function RecorderSheet({
   const chunks = useRef([]);
   const blob = useRef(null);
   const dictation = useRef(null);
+  const mounted = useRef(true);
   const clockRef = useRef({ start: 0, pausedAt: 0, pausedFor: 0 });
   const audioEl = useRef(null);
   const lastPulse = useRef(0);
@@ -150,6 +151,7 @@ export default function RecorderSheet({
   // ---- step 1: start recording (or dictating) as soon as the sheet opens (the mic tap) ----
   useEffect(() => {
     let live = true;
+    mounted.current = true;
     clockRef.current = { start: Date.now(), pausedAt: 0, pausedFor: 0 };
     if (phoneDictation) {
       try {
@@ -220,8 +222,11 @@ export default function RecorderSheet({
     })();
     return () => {
       live = false;
+      mounted.current = false;
       if (rec.current && rec.current.state !== 'inactive') rec.current.stop();
       stopTracks();
+      // "Use phone dictation" after a failed transcription: the recogniser must not go on listening
+      if (dictation.current) dictation.current.stop();
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -341,13 +346,14 @@ export default function RecorderSheet({
     setBusy(t('voice:rec.dictating', 'Listening… tap Stop when you are done.'));
     d.done
       .then((final) => {
+        if (!mounted.current) return; // closed meanwhile: nothing heard is used or translated
         setText(stripFillers(final));
         translateRef.current(stripFillers(final));
       })
-      .catch(() => setNote(t('voice:rec.dictationFailed', 'Phone dictation stopped. Type what you said.')))
+      .catch(() => mounted.current && setNote(t('voice:rec.dictationFailed', 'Phone dictation stopped. Type what you said.')))
       .finally(() => {
         dictation.current = null;
-        setBusy('');
+        if (mounted.current) setBusy('');
       });
   };
 

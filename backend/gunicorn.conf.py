@@ -7,8 +7,9 @@ next to the SSE cap (SR_EVENTS_MAX_STREAMS, per process). For gthread workers `t
 worker heartbeat, not a per-request limit, so long streams are fine.
 
 --preload: the app (and migrate_db) is built once in the master, then forked; background
-threads (RAG re-embed) are started in the first worker after the fork,
-because threads don't survive fork() and locks held by them could deadlock the children.
+threads (RAG re-embed, nightly backup, chronicle nightly run, voice clip sweep) are started in
+one worker after the fork, because threads don't survive fork() and locks held by them could
+deadlock the children. When that worker dies, the next one booted takes the jobs over.
 Every value can be overridden with the environment variable named next to it.
 """
 
@@ -58,10 +59,30 @@ access_log_format = '%({x-forwarded-for}i)s "%(m)s %(U)s" %(s)s %(B)s %(M)sms "%
 proc_name = "shadowrealms-backend"
 
 
+# The worker that runs the background jobs, tracked in the master. A reload (HUP) loads this
+# file again, so the first worker of the new generation becomes the owner.
+_jobs_worker = None
+
+
+def pre_fork(server, worker):
+    global _jobs_worker
+    if _jobs_worker is None:
+        _jobs_worker = worker
+
+
+def child_exit(server, worker):
+    # Runs in the master for every worker that ends (crash, OOM kill, missed heartbeat).
+    global _jobs_worker
+    if worker is _jobs_worker:
+        _jobs_worker = None
+        server.log.info("Background jobs worker (pid %s) ended; the next worker started takes them over",
+                        worker.pid)
+
+
 def post_fork(server, worker):
-    # Startup jobs once, in the first worker (worker ages start at 1). They are idempotent and
-    # the re-embed takes a PostgreSQL advisory lock, so a restarted worker skipping them is fine.
-    if worker.age == 1:
+    # Background jobs in exactly one worker: the nightly backup, the chronicle nightly run and
+    # the voice clip sweep are long-running loops, so a replacement must start them again.
+    if worker is _jobs_worker:
         try:
             import wsgi
 

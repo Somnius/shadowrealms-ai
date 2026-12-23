@@ -51,7 +51,7 @@ Administrative `/ai` commands are restricted to site admins in `POST /api/ai/sla
 - `is_botch`, `is_exceptional` (4 net successes), `is_phenomenal` (5+) and `is_critical` (4+)
 - `willpower`, `specialty`, `difficulty`, `leniency_floor` and `message`
 
-`POST /api/campaigns/:id/roll/contested` takes `attacker_pool` and `defender_pool` (1–50 each) and `difficulty`. Each side is rolled with the rules above. A botch loses automatically; otherwise the side with more successes wins. Equal successes are a tie in classic (V5 differs: the acting character wins ties, see `dice-v5.md`). `specialty` and `willpower` on `POST /roll` must be JSON booleans and integer fields refuse booleans and fractions; bad types get **400**.
+`POST /api/campaigns/:id/roll/contested` takes `attacker_pool` and `defender_pool` (1–50 each) and `difficulty`. Each side is rolled with the rules above. A botch loses automatically (when both sides botch nobody wins: `winner: "tie"`); otherwise the side with more successes wins. `action_description` is at most 200 characters. Equal successes are a tie in classic (V5 differs: the acting character wins ties, see `dice-v5.md`). `specialty` and `willpower` on `POST /roll` must be JSON booleans and integer fields refuse booleans and fractions; bad types get **400**.
 
 ## Room leniency (`/ai dice-diff`)
 

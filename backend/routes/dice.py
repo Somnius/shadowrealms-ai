@@ -15,6 +15,8 @@ from services.dice_chat import (
     post_roll,
     resolve_speaker,
 )
+from services.play_suspension import suspension_for
+from services.playing_character import is_campaign_storyteller_or_staff
 from services.rules_edition import CLASSIC, V5
 from services.wod_dice import parse_pool_expression
 from services.request_validation import (
@@ -48,6 +50,13 @@ from services.dice_rolls import (  # noqa: E402
     perform_manual_roll,
     user_can_access_campaign as _user_can_access_campaign,
 )
+
+
+# The reason is copied into the room's chat line, so it is capped like the downtime one.
+_ACTION_DESCRIPTION_MAX = 200
+_POOL_EXPRESSION_MAX = 100
+
+_HIDDEN_STAFF_ONLY = 'Only the chronicle Storyteller or site staff can hide a roll'
 
 
 def _int_arg(data, key, default=None):
@@ -94,6 +103,7 @@ def manual_roll(campaign_id):
     V5:
         difficulty: int - successes needed 0-10 (default 1)
         hunger: int 0-5 (default: character wod_meta.hunger, else 0)
+        no_hunger: bool (optional) - a Willpower / Humanity roll: no Hunger dice, said in the room
     """
     conn = None
     cursor = None
@@ -101,18 +111,22 @@ def manual_roll(campaign_id):
         user_id = int(get_jwt_identity())
         try:
             data = _json_body()
-            pool_expression = optional_str(data.get('pool_expression'), 'pool_expression')
+            pool_expression = optional_str(
+                data.get('pool_expression'), 'pool_expression', max_len=_POOL_EXPRESSION_MAX
+            )
             pool_size = None if pool_expression else _int_arg(data, 'pool_size')
             difficulty_arg = _int_arg(data, 'difficulty')
             character_id = _int_arg(data, 'character_id')
             location_id = _int_arg(data, 'location_id')
             hunger_arg = _int_arg(data, 'hunger')
+            no_hunger = strict_bool(data.get('no_hunger'), 'no_hunger')
             specialty_arg = strict_bool(data.get('specialty'), 'specialty')
             willpower_arg = strict_bool(data.get('willpower'), 'willpower')
             hidden = strict_bool(data.get('hidden'), 'hidden')
             speak_as = optional_str(data.get('speak_as'), 'speak_as')
             action_description = optional_str(
-                data.get('action_description'), 'action_description', 'Dice roll'
+                data.get('action_description'), 'action_description', 'Dice roll',
+                max_len=_ACTION_DESCRIPTION_MAX,
             )
             if pool_expression:
                 pool_size = parse_pool_expression(pool_expression)
@@ -125,6 +139,8 @@ def manual_roll(campaign_id):
 
         conn = get_db()
         cursor = conn.cursor()
+        if hidden and not is_campaign_storyteller_or_staff(cursor, user_id, campaign_id):
+            return jsonify({'error': _HIDDEN_STAFF_ONLY}), 403
         try:
             out = perform_manual_roll(
                 cursor, user_id, campaign_id,
@@ -133,6 +149,7 @@ def manual_roll(campaign_id):
                 location_id=location_id, hunger_arg=hunger_arg,
                 specialty_arg=specialty_arg, willpower_arg=willpower_arg,
                 hidden=hidden, speak_as=speak_as, action_description=action_description,
+                no_hunger=no_hunger,
             )
         except DicePostError as e:
             conn.rollback()
@@ -172,7 +189,8 @@ def willpower_reroll(campaign_id, roll_id):
     V5 Willpower reroll: reroll up to 3 normal (non-Hunger) dice of an earlier roll, once.
     Only the user who made the roll may reroll it. With a character on the roll it costs
     1 Willpower (1 Superficial Willpower damage, see v5_dice.spend_willpower); 409 when the
-    track is full of Aggravated damage. Rolls without a character cost nothing.
+    track is full of Aggravated damage. Rolls without a character cost nothing and can't be
+    rerolled in a character's voice; an inactive character's roll can't be rerolled (400).
 
     Body: indices: [int] - positions in roll_result.normal_dice (0-based), 1-3 entries
           location_id: int (optional) - the room of the original roll; when given, the server
@@ -213,13 +231,32 @@ def willpower_reroll(campaign_id, roll_id):
             return jsonify({'error': 'Only V5 manual rolls can be rerolled'}), 400
         if mods.get('rerolled'):
             return jsonify({'error': 'This roll has already been rerolled'}), 409
+        held = suspension_for(cursor, row.get('character_id'), user_id)
+        if held:
+            return jsonify(held), 403
+        # The character may have left play (or changed hands) since the roll.
+        if row.get('character_id') and not _character_ok_for_user_campaign(
+            cursor, row['character_id'], user_id, campaign_id
+        ):
+            return jsonify({'error': 'Character not found or not yours in this campaign'}), 400
 
         speaker = None
         posted = mods.get('posted') if isinstance(mods.get('posted'), dict) else {}
         hidden = bool(posted.get('hidden')) if hidden_arg is None else hidden_arg
         if location_id is not None:
-            if row.get('location_id') is not None and int(row['location_id']) != location_id:
+            # Only a roll the room has already seen can be rerolled into it; otherwise a
+            # player could roll unseen many times and publish the best one.
+            if (
+                row.get('location_id') is None
+                or int(row['location_id']) != location_id
+                or not isinstance(mods.get('posted'), dict)
+            ):
                 return jsonify({'error': 'A reroll is posted to the room of the original roll'}), 400
+            # Players can neither hide a roll nor bring a hidden one into the open.
+            if (hidden or posted.get('hidden')) and not is_campaign_storyteller_or_staff(
+                cursor, user_id, campaign_id
+            ):
+                return jsonify({'error': _HIDDEN_STAFF_ONLY}), 403
             try:
                 check_room(cursor, user_id, campaign_id, location_id)
                 speaker = resolve_speaker(
@@ -228,6 +265,11 @@ def willpower_reroll(campaign_id, roll_id):
                 )
             except DicePostError as e:
                 return jsonify(e.payload), e.status
+            # Such a roll had no Hunger dice from the sheet and costs no Willpower.
+            if speaker[0] == 'character' and not row.get('character_id'):
+                return jsonify({
+                    'error': "A roll made without a character can't be rerolled in a character's voice",
+                }), 400
 
         normal = mods.get('normal_dice') or []
         hunger = mods.get('hunger_dice') or []
@@ -395,6 +437,9 @@ def rouse_check_route(campaign_id):
             )
         except DicePostError as e:
             return jsonify(e.payload), e.status
+        # A line in the character's voice is that character's Rouse check: it uses the sheet.
+        if speaker[0] == 'character' and character_id is None:
+            character_id = speaker[1]
         if character_id is not None:
             cursor.execute(
                 "SELECT name, wod_meta FROM characters WHERE id = %s FOR UPDATE",
@@ -486,7 +531,8 @@ def contested_roll(campaign_id):
         try:
             data = _json_body()
             action_description = optional_str(
-                data.get('action_description'), 'action_description', 'Contested roll'
+                data.get('action_description'), 'action_description', 'Contested roll',
+                max_len=_ACTION_DESCRIPTION_MAX,
             )
             attacker_pool = _int_arg(data, 'attacker_pool')
             defender_pool = _int_arg(data, 'defender_pool')
@@ -527,6 +573,9 @@ def contested_roll(campaign_id):
                 )
                 if not cursor.fetchone():
                     return jsonify({'error': 'Character not found in this campaign'}), 400
+                held = suspension_for(cursor, cid, user_id)
+                if held:
+                    return jsonify(held), 403
 
         result = dice_service.roll_contested(
             attacker_pool, defender_pool, difficulty,

@@ -621,31 +621,14 @@ def delete_location(campaign_id, location_id):
             VALUES (%s, %s, %s, %s, %s, %s, %s)
         """, (location_id, campaign_id, location_name, location_type, location_desc, user_id, message_count))
         
-        # 2. CLEAN UP AI MEMORY - Remove message embeddings from ChromaDB
-        try:
-            from services.rag_service import get_rag_service
-            rag_service = get_rag_service()
-            
-            # Get all message IDs for this location
-            cursor.execute("SELECT id FROM messages WHERE location_id = %s", (location_id,))
-            message_ids = [row['id'] for row in cursor.fetchall()]
-            
-            if message_ids and hasattr(rag_service, 'client'):
-                try:
-                    collection = rag_service._get_collection('messages')
-                    # Delete embeddings for these messages
-                    embedding_ids = [f"msg_{msg_id}_{campaign_id}" for msg_id in message_ids]
-                    if embedding_ids:
-                        collection.delete(ids=embedding_ids)
-                        logger.info(f"✅ Purged {len(embedding_ids)} message embeddings from AI memory (ChromaDB)")
-                except Exception as e:
-                    logger.warning(f"⚠️ Could not purge ChromaDB embeddings: {e}")
-            else:
-                logger.info(f"ℹ️ No messages to purge from ChromaDB")
-                
-        except Exception as e:
-            logger.warning(f"⚠️ ChromaDB cleanup failed (non-critical): {e}")
-        
+        # 2. DELETE THE ROOM'S MESSAGES (the room row below stays for the audit trail; its
+        #    content does not: the dialog and this answer both say it is removed)
+        cursor.execute(
+            "DELETE FROM messages WHERE campaign_id = %s AND location_id = %s RETURNING id",
+            (campaign_id, location_id),
+        )
+        deleted_message_ids = sorted(int(r['id']) for r in cursor.fetchall())
+
         # 3. SOFT DELETE LOCATION (marks as inactive, keeps for audit trail)
         cursor.execute("""
             UPDATE locations SET is_active = FALSE
@@ -666,10 +649,34 @@ def delete_location(campaign_id, location_id):
             """, (datetime.utcnow().isoformat(), location_id))
         
         conn.commit()
+
+        # 4. CLEAN UP AI MEMORY - message embeddings in ChromaDB. After the commit: a line that is
+        #    being embedded right now is dropped by the embedding thread once its row is gone.
+        if deleted_message_ids:
+            try:
+                from services.rag_service import get_rag_service
+
+                get_rag_service().delete_message_embeddings(deleted_message_ids, campaign_id)
+            except Exception as e:
+                logger.warning(f"⚠️ ChromaDB cleanup failed (non-critical): {e}")
+
+        # Spoken audio and voice clips of the deleted lines go too (best effort, after the
+        # commit so a failed delete keeps the recordings).
+        if deleted_message_ids:
+            try:
+                from services.voice_audio import forget_message_audio
+                from services.voice_clips import forget_message_clips
+
+                forget_message_audio(cursor, deleted_message_ids)
+                forget_message_clips(cursor, deleted_message_ids)
+                conn.commit()
+            except Exception as e:
+                conn.rollback()
+                logger.warning("Failed to drop voice audio of a deleted room: %s", safe_log_value(e))
         
         logger.info(f"✅ Location {safe_log_value(location_id)} ({safe_log_value(location_name)}) deleted successfully:")
         logger.info(f"   • Soft-deleted from active locations")
-        logger.info(f"   • {message_count} messages CASCADE deleted from SQL")
+        logger.info(f"   • {len(deleted_message_ids)} messages deleted from SQL")
         logger.info(f"   • Message embeddings purged from ChromaDB")
         logger.info(f"   • Audit log created (deleted by user {user_id})")
         logger.info(f"   • AI memory cleaned - no conflicts will occur")
@@ -715,12 +722,13 @@ def enter_location(location_id):
             SELECT l.campaign_id, l.is_open, l.closure_reason, l.type, c.game_system
             FROM locations l
             JOIN campaigns c ON c.id = l.campaign_id
-            WHERE l.id = %s
+            WHERE l.id = %s AND l.is_active = TRUE
             """,
             (location_id,),
         )
         loc_row = cursor.fetchone()
-        if not loc_row:
+        # Outsiders get the same answer as for a missing room (no closure reason either)
+        if not loc_row or not user_is_campaign_viewer(cursor, user_id, loc_row['campaign_id']):
             return jsonify({'error': 'Location not found'}), 404
 
         cid = loc_row['campaign_id']
@@ -732,9 +740,9 @@ def enter_location(location_id):
                 loc_row.get('game_system'),
             )
 
-        # Verify character belongs to user
-        cursor.execute("SELECT id FROM characters WHERE id = %s AND user_id = %s", 
-                      (character_id, user_id))
+        # Verify character belongs to user, and to this room's chronicle
+        cursor.execute("SELECT id FROM characters WHERE id = %s AND user_id = %s AND campaign_id = %s",
+                      (character_id, user_id, cid))
         if not cursor.fetchone():
             return jsonify({'error': 'Character not found or unauthorized'}), 404
         

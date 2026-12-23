@@ -560,8 +560,8 @@ def ai_routes(monkeypatch, stub_psycopg):
 class SlashDB:
     """The queries /api/ai/slash makes before running a command."""
 
-    def __init__(self, role="player", owner=99, member=True):
-        self.role, self.owner, self.member = role, owner, member
+    def __init__(self, role="player", owner=99, member=True, is_open=True):
+        self.role, self.owner, self.member, self.is_open = role, owner, member, is_open
 
     def cursor(self):
         return self
@@ -574,8 +574,8 @@ class SlashDB:
             self.row = {"created_by": self.owner}
         elif q.startswith("SELECT c.id FROM campaigns"):
             self.row = {"id": 3} if self.member else None
-        elif q.startswith("SELECT id FROM locations"):
-            self.row = {"id": 4}
+        elif q.startswith("SELECT l.is_open"):
+            self.row = {"is_open": self.is_open, "closure_reason": "", "game_system": "vampire"}
         else:
             raise AssertionError(q)
 
@@ -657,6 +657,15 @@ def test_explain_refused_for_non_members_and_outside_a_room(client, ai_routes, m
         assert r.status_code == 400 and client.calls == []
 
 
+def test_explain_in_a_closed_room_is_for_staff(client, ai_routes, monkeypatch):
+    body = {"line": "/ai explain", "campaign_id": 3, "location_id": 4}
+    monkeypatch.setattr(ai_routes, "get_db", lambda: SlashDB(is_open=False))
+    r = client.post("/api/ai/slash", headers=client.headers, json=body)
+    assert r.status_code == 403 and r.get_json()["error"] == "location_closed" and client.calls == []
+    monkeypatch.setattr(ai_routes, "get_db", lambda: SlashDB(role="helper", is_open=False))
+    assert client.post("/api/ai/slash", headers=client.headers, json=body).status_code == 200
+
+
 def test_reply_context_block_for_a_dice_card(stub_psycopg, monkeypatch, room):
     import database
     from services.reply_context import build_reply_context
@@ -696,6 +705,7 @@ def test_storyteller_prompt_includes_the_reply_context(ai_routes, monkeypatch):
         def generate_response(self, message, context, config, raise_on_error=False):
             seen["system"] = context["system_prompt"]
             seen["message"] = message
+            seen["context"] = context
             return "The Beast answers."
 
     monkeypatch.setattr(ai_routes, "get_llm_service", lambda: LLM())
@@ -713,6 +723,8 @@ def test_storyteller_prompt_includes_the_reply_context(ai_routes, monkeypatch):
     assert out == "The Beast answers."
     assert "REPLY CONTEXT: Quoted dice roll from lef: V5 roll" in seen["system"]
     assert seen["message"] == "what happens?"
+    assert seen["context"]["query_embedding"] is None  # tried and failed, not left out
+    assert seen["context"]["started_at"] > 0
 
 
 class ChatDB:
@@ -721,7 +733,12 @@ class ChatDB:
 
     def execute(self, sql, params=()):
         q = " ".join(sql.split())
-        self.row = {"id": 3} if "FROM campaigns c" in q else {"type": "ic"}
+        if "FROM campaigns c" in q:
+            self.row = {"id": 3}
+        elif "FROM locations l" in q:
+            self.row = {"type": "ic", "is_open": True, "closure_reason": "", "game_system": "vampire"}
+        else:
+            self.row = {"role": "admin"}
 
     def fetchone(self):
         return self.row

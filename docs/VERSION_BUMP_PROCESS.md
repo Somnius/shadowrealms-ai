@@ -13,6 +13,7 @@ How to change the version number and cut a release.
 # write the release notes by hand (see below)
 ./scripts/build-frontend.sh                # footer badge comes from the build
 docker compose up -d backend               # /api/version comes from .env VERSION
+#   native install, instead of the two lines above: ./site.sh update
 git commit -am "release 0.9.1"
 git tag v0.9.1                             # on main
 ```
@@ -36,7 +37,7 @@ ShadowRealms AI follows [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR
 | File | What changes | Used by |
 |------|--------------|---------|
 | `.env` | `VERSION=X.Y.Z` | backend `/api/version` (passed in by `docker-compose.yml`) |
-| `env.template` | `VERSION=X.Y.Z` | new installs |
+| `env.template` | `VERSION=X.Y.Z` | new installs, and `/api/version` on the native install (`native/render_env.py`) |
 | `frontend/package.json` | the package's own `"version"` | footer version badge (read at build time) |
 | `frontend/package-lock.json` | the top-level `"version"` and `packages[""].version` only | keeps `npm ci` consistent |
 | `README.md` | the shields.io version badge | GitHub page |
@@ -74,7 +75,7 @@ It does **not** edit any other documentation. Earlier versions of the script als
 - [ ] `./scripts/version-bump.sh OLD NEW` ran, and the printed markers all show `NEW`.
 - [ ] `docs/CHANGELOG.md`, `SHADOWREALMS_AI_COMPLETE.md` and `README.md` updated.
 - [ ] `./scripts/build-frontend.sh` rebuilt the frontend; the footer shows `vNEW`.
-- [ ] `docker compose up -d backend` (or a restart) and `curl -s http://localhost/api/version` shows `NEW`.
+- [ ] `docker compose up -d backend` (native: `./site.sh update`, which also builds the frontend) and `curl -s http://localhost/api/version` shows `NEW`.
 - [ ] Committed on `main` and tagged `vNEW`.
 
 ---
@@ -83,7 +84,7 @@ It does **not** edit any other documentation. Earlier versions of the script als
 
 **Footer shows the old version.** The footer reads `frontend/package.json` at build time. Run `./scripts/build-frontend.sh` again.
 
-**`/api/version` shows the old version.** The backend reads `VERSION` from the environment that `docker-compose.yml` passes in from `.env`. Check `.env`, then recreate the backend container (`docker compose up -d backend`); a plain restart does not pick up a changed `.env`.
+**`/api/version` shows the old version.** The backend reads `VERSION` from the environment that `docker-compose.yml` passes in from `.env`. Check `.env`, then recreate the backend container (`docker compose up -d backend`); a plain restart does not pick up a changed `.env`. The native install takes it from `env.template` at each start: `./site.sh restart`.
 
 **The script warns that `env.template` has a different version.** The `<old>` argument does not match the current version. Check `grep ^VERSION= env.template` and run it again with the right old version.
 

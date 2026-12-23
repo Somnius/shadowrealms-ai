@@ -53,3 +53,12 @@ test('dice lines with brackets are not mistaken for links', () => {
   expect(c.querySelector('a')).toBeNull();
   expect(c.textContent).toBe('Dice: [5] [4] [✓7] | Hunger: [8]');
 });
+
+test('unclosed links in a long line do not freeze, and a very long line is plain text', () => {
+  const t0 = performance.now();
+  for (const text of ['[a'.repeat(19000), '[a](b'.repeat(7900), `- ${' '.repeat(39000)}a\u2028b`]) parseBlocks(text) && html(text);
+  expect(performance.now() - t0).toBeLessThan(3000);
+  const long = html(`${'[a'.repeat(50000)} **b**`);
+  expect(long.querySelector('strong')).toBeNull();
+  expect(long.textContent).toContain('**b**');
+});

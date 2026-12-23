@@ -169,3 +169,35 @@ test('phone dictation unavailable and the line typed: sent as a normal line, not
   await u.click(screen.getByRole('button', { name: 'Send' }));
   expect(onSend).toHaveBeenCalledWith({ text: 'I open the door', clipId: null, source: null });
 });
+
+test('phone dictation started after a failed transcription stops when the sheet is closed', async () => {
+  const u = setupUser();
+  const started = [];
+  class FakeRecognition {
+    constructor() {
+      this.stop = jest.fn(() => this.onend && this.onend());
+      started.push(this);
+    }
+    start() {}
+  }
+  window.SpeechRecognition = FakeRecognition;
+  getUserMedia.mockResolvedValue({ getTracks: () => [{ stop: jest.fn() }] });
+  mockAuthFetch.mockResolvedValue({ ok: true, status: 200, json: async () => ({ clip_id: 'c'.repeat(32), job_id: 'j1', state: 'queued' }) });
+  const api = jest.fn().mockResolvedValue({ ok: true, data: { state: 'failed', error: 'speech_unavailable' } });
+  const view = renderIt({ api, campaignId: 1, locationId: 2, lang: 'en', maxSeconds: 180, phoneDictation: false, canPhoneDictate: true, onSend: jest.fn() });
+  try {
+    await u.click(screen.getByRole('button', { name: 'Record a voice message' }));
+    await waitFor(() => expect(FakeRecorder.last && FakeRecorder.last.state).toBe('recording'));
+    await u.click(screen.getByRole('button', { name: 'Stop' }));
+    await act(async () => {
+      await u.click(screen.getByRole('button', { name: 'Transcribe' }));
+    });
+    await u.click(await screen.findByRole('button', { name: /Use phone dictation/ }, { timeout: 3000 }));
+    expect(started).toHaveLength(1);
+    expect(started[0].stop).not.toHaveBeenCalled();
+    view.unmount();
+    expect(started[0].stop).toHaveBeenCalledTimes(1);
+  } finally {
+    delete window.SpeechRecognition;
+  }
+});

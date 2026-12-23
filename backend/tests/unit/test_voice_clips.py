@@ -131,7 +131,7 @@ def test_attach_once(api, speech):  # noqa: F811
 def test_unmetered_clips_count(api, speech):  # noqa: F811
     cur = Conn(api.raw).cursor()
     voice_clips.record(cur, "a" * 32, 10, 100, 3, "en")
-    assert voice_clips.used_bytes(cur) == voice_clips.UNMETERED_MS * 4
+    assert voice_clips.used_bytes(cur) == voice_clips.UNMETERED_MS * 8
 
 
 def test_health_admin_only(api, speech, monkeypatch):  # noqa: F811
@@ -224,3 +224,103 @@ def test_orphan_sweep_spares_a_clip_sent_meanwhile(api, speech, monkeypatch):  #
     cur.execute = execute
     assert voice_clips.sweep_orphans(cur, now=datetime.utcnow() + timedelta(hours=25)) == []
     assert speech["deleted"] == [] and api.raw.execute("SELECT COUNT(*) FROM voice_clips").fetchone()[0] == 1
+
+
+def test_files_the_speech_service_could_not_delete_are_retried(api, speech, monkeypatch):  # noqa: F811
+    """Deleting while the speech service is away keeps a bare row per file, and the sweep finishes it."""
+    from services import speech_client
+
+    cur = Conn(api.raw).cursor()
+    a, b, c = "a" * 32, "b" * 32, "e" * 32
+    for cid in (a, b, c):
+        voice_clips.record(cur, cid, 10, 100, 3, "en", 1000)
+        voice_clips.note_transcript(cur, cid, "my words", 1)
+    voice_clips.attach(cur, a, 1)
+    voice_clips.attach(cur, b, 2)
+    up = speech_client.call_json
+
+    def down(*args, **kw):
+        raise speech_client.SpeechUnavailable("x")
+
+    monkeypatch.setattr(speech_client, "call_json", down)
+    voice_clips.forget_message_clips(cur, [1])
+    r = api("DELETE", "/api/campaigns/10/voice-clips", 1)
+    assert r.status_code == 200 and r.get_json() == {"deleted": 1, "pending": 1}
+    rows = {x[0]: x[1:] for x in api.raw.execute(
+        "SELECT clip_id, user_id, message_id, transcript_raw FROM voice_clips")}
+    assert rows[a] == rows[b] == (0, None, None) and rows[c][0] == 3
+    assert api("GET", f"/api/voice/clips/{a}/audio", 3).status_code == 404  # its old owner neither
+    assert voice_clips.attach_error(voice_clips.get(cur, a), 3, 10, 100) == "clip_not_found"
+
+    monkeypatch.setattr(speech_client, "call_json", up)
+    assert sorted(voice_clips.sweep_orphans(cur)) == [a, b]
+    assert sorted(speech["deleted"]) == [a, b]
+    assert [x[0] for x in api.raw.execute("SELECT clip_id FROM voice_clips")] == [c]
+
+
+def test_a_refused_delete_is_retried(api, speech, monkeypatch):  # noqa: F811
+    """The speech service answers 401 while the two services hold different secrets."""
+    from services import speech_client
+
+    cur = Conn(api.raw).cursor()
+    voice_clips.record(cur, CLIP, 10, 100, 3, "en", 1000)
+    voice_clips.attach(cur, CLIP, 1)
+    monkeypatch.setattr(speech_client, "call_json", lambda *a, **k: (401, {}))
+    r = api("DELETE", "/api/campaigns/10/voice-clips", 1)
+    assert r.get_json() == {"deleted": 1, "pending": 1}
+    assert voice_clips.sweep_orphans(cur) == []
+    assert api.raw.execute("SELECT clip_id FROM voice_clips").fetchall()[0][0] == CLIP
+    monkeypatch.setattr(speech_client, "call_json", lambda *a, **k: (404, {}))  # no such file: done
+    assert voice_clips.sweep_orphans(cur) == [CLIP]
+
+
+def test_upload_without_an_answer_is_swept_later(api, speech, monkeypatch):  # noqa: F811
+    from datetime import datetime, timedelta, timezone
+
+    from services import speech_client
+
+    sent = []
+
+    def timed_out(path, fields, *a, **k):
+        sent.append(fields["clip"])
+        raise speech_client.SpeechUnavailable("TimeoutError")
+
+    monkeypatch.setattr(speech_client, "call_upload", timed_out)
+    assert post_clip(api, 3).status_code == 503
+    assert [tuple(r) for r in api.raw.execute("SELECT clip_id, user_id FROM voice_clips")] == [(sent[0], 0)]
+    cur = Conn(api.raw).cursor()
+    assert voice_clips.minutes_today(cur) == []
+    assert voice_clips.sweep_orphans(cur) == []  # the file may still be on its way
+    later = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=25)
+    assert voice_clips.sweep_orphans(cur, now=later) == sent == speech["deleted"]
+
+
+def test_upload_that_cannot_be_recorded_leaves_no_file(api, speech, monkeypatch):  # noqa: F811
+    from services import speech_client, voice_clips as vc
+
+    def broken(*a, **k):
+        raise RuntimeError("db")
+
+    monkeypatch.setattr(vc, "record", broken)
+    assert post_clip(api, 3).status_code == 500
+    assert speech["deleted"] == [CLIP]
+    assert api.raw.execute("SELECT COUNT(*) FROM voice_clips").fetchone()[0] == 0
+    monkeypatch.setattr(speech_client, "call_json", lambda *a, **k: (500, {}))
+    assert post_clip(api, 3).status_code == 500
+    assert api.raw.execute("SELECT clip_id, user_id FROM voice_clips").fetchall()[0][:] == (CLIP, 0)
+
+
+def test_clip_times_are_utc_and_the_estimate_counts_the_aac_copy(api):  # noqa: F811
+    from datetime import datetime, timezone
+
+    cur = Conn(api.raw).cursor()
+    voice_clips.ensure_voice_clips_table(cur)
+    # a column default that is not UTC, like a database running on local time
+    ddl = api.raw.execute("SELECT sql FROM sqlite_master WHERE name = 'voice_clips'").fetchone()[0]
+    api.raw.execute("DROP TABLE voice_clips")
+    api.raw.execute(ddl.replace("DEFAULT CURRENT_TIMESTAMP", "DEFAULT '2001-01-01 00:00:00'"))
+    voice_clips.record(cur, CLIP, 10, 100, 3, "en", 60_000)
+    stamp = api.raw.execute("SELECT created_at FROM voice_clips").fetchone()[0]
+    at = datetime.strptime(str(stamp)[:19], "%Y-%m-%d %H:%M:%S")
+    assert abs((datetime.now(timezone.utc).replace(tzinfo=None) - at).total_seconds()) < 60
+    assert voice_clips.used_bytes(cur) == 480_000

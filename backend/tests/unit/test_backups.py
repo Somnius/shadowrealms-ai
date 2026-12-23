@@ -64,3 +64,28 @@ def test_status_file_is_shared(tmp_path, monkeypatch):
 
 def test_name_with_newline_is_refused():
     assert not b.valid_name("sr-native-20261221-000000-x-secrets.tar\n")
+
+
+def test_local_time_survives_a_utc_process(monkeypatch):
+    """The native backend runs with TZ=UTC; the nightly hour and file times stay the server's local ones."""
+    import time
+    from zoneinfo import ZoneInfo
+    with open("/etc/localtime", "rb") as f:
+        zone = ZoneInfo.from_file(f)
+    ts = 1798070400  # 2026-12-24 00:00:00 UTC
+    want = datetime.fromtimestamp(ts, zone).replace(tzinfo=None)
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    try:
+        assert b.local_now(ts) == want
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_script_is_not_run_in_utc(monkeypatch):
+    seen = {}
+    monkeypatch.setenv("TZ", "UTC")
+    monkeypatch.setattr(b.subprocess, "run", lambda *a, **k: seen.update(k["env"]))
+    b._run(["list"])
+    assert "TZ" not in seen and seen["SR_BACKUP_MODE"] == "docker"

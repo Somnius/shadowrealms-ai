@@ -210,6 +210,10 @@ export function validateAbilitySpread(abilities, pools, custom, { allowFreebies 
       if (Number.isNaN(v) || v < 0 || v > 5) {
         return 'Each ability (including custom rows) must be between 0 and 5.';
       }
+      // rows without a name are left out of the saved sheet, so their dots would be lost
+      if (v > 0 && !String(r.label || '').trim()) {
+        return 'Name each custom ability that has dots.';
+      }
     }
   }
   for (const [cat, label, list] of ABILITY_CATS) {

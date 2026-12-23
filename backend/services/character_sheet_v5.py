@@ -253,6 +253,41 @@ def sanity_check_v5(
     return errors
 
 
+def creation_shape_problems(attributes: Any, skills: Any, wod_meta: Any) -> List[str]:
+    """
+    What a NEW V5 sheet carries that the creation check would not count: traits outside the V5
+    lists, Disciplines without a name and level, Advantage and Flaw dots that aren't whole numbers.
+    Only for new sheets (run it after sanity_check_v5): older stored ones may still have such rows.
+    """
+    errors: List[str] = []
+    for k in attributes if isinstance(attributes, dict) else ():
+        if k not in V5_ATTRIBUTES:
+            errors.append(f"attributes.{str(k)[:40]} is not a V5 Attribute")
+    for group, names in V5_SKILLS.items():
+        g = skills.get(group) if isinstance(skills, dict) else None
+        for k in g if isinstance(g, dict) else ():
+            if k not in names:
+                errors.append(f"skills.{group}.{str(k)[:40]} is not a V5 Skill")
+    meta = wod_meta if isinstance(wod_meta, dict) else {}
+    if meta.get("vampire") is not None:
+        errors.append("wod_meta.vampire is not part of a V5 sheet")
+    for key, dots in (("disciplines", "level"), ("advantages", "dots"), ("flaws", "dots")):
+        rows = meta.get(key)
+        if rows is None:
+            continue
+        if not isinstance(rows, list):
+            errors.append(f"wod_meta.{key} must be a list")
+            continue
+        for i, r in enumerate(rows):
+            if not isinstance(r, dict) or not isinstance(r.get("name"), str) or not r["name"].strip():
+                errors.append(f"wod_meta.{key}[{i}] needs a name")
+            elif not _is_int(r.get(dots)) or r[dots] < 0:
+                errors.append(f"wod_meta.{key}[{i}].{dots} must be a whole number")
+            elif key == "disciplines" and any(k in r for k in ("dots", "rating", "value", "points")):
+                errors.append(f"wod_meta.{key}[{i}]: the dots of a Discipline are its level")
+    return errors
+
+
 def _check_text(errors: List[str], label: str, v: Any, limit: int) -> None:
     if v is not None and (not isinstance(v, str) or len(v) > limit):
         errors.append(f"{label} must be text of at most {limit} characters")

@@ -200,7 +200,7 @@ For development, `docker compose --profile dev up -d frontend` starts the live-r
 | Embeddings | bge-m3, on the CPU through llama-swap (or `text-embedding-bge-m3` in LM Studio) | `EMBEDDING_URL`, `EMBEDDING_MODEL` (the collections are re-embedded at the next start if the model changes) |
 | Translator | `llama-krikri-8b-instruct` | Admin, AI system |
 | Voices | Piper (English: lessac, ryan, alan, jenny, cori) and Pocket TTS Greek (kostas, spyros, eleni, athina; Piper rapunzelina as fallback) | the speech service, catalog in `speech/app/catalog.py` |
-| Transcription | faster-whisper `large-v3-turbo` on the GPU; on the native install tinyasr on the CPU (Greek and English models) first, with Whisper as fallback; checked by Laya-words | Admin, AI system, Speech recognition; `VOICE_STT_ENGINE`, `VOICE_STT_MODEL`, `VOICE_TRANSCRIPT_CHECK` |
+| Transcription | faster-whisper `large-v3-turbo` on the GPU; on the native install tinyasr on the CPU (Greek and English models) first, with Whisper as fallback; checked by Laya-words | Admin, AI system, Speech recognition; `VOICE_STT_MODEL`, `VOICE_TRANSCRIPT_CHECK` |
 
 - It's developed on Linux with a 16 GB NVIDIA GPU (RTX 4080 SUPER) and 62 GB of RAM. Krikri takes about 6 GB of VRAM (7.7 GB in use with the desktop); Qwen4 takes nearly the whole card (15.5 GB in use) and about 52 GB of RAM in total while it's loaded, and stops after 5 idle minutes. Idle, with no model loaded, the whole site adds about 1 GB of RAM.
 - With less hardware, use Krikri for both languages: set the English role to it in Admin, AI system.

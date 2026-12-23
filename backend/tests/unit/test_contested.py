@@ -88,7 +88,9 @@ def test_classic_contested_ties_and_botch():
         a, d = c["attacker_roll"], c["defender_roll"]
         seen.add(c["winner"])
         assert c["rules_edition"] == "classic"
-        if a["is_botch"]:
+        if a["is_botch"] and d["is_botch"]:
+            assert c["winner"] == "tie" and c["margin"] == 0
+        elif a["is_botch"]:
             assert c["winner"] == "defender"
         elif d["is_botch"]:
             assert c["winner"] == "attacker"

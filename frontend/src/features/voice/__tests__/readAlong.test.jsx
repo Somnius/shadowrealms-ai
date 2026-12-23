@@ -163,6 +163,19 @@ test('chronicle settings: the Storyteller deletes all recordings after a confirm
   expect(await screen.findByText('Deleted 3 recordings.')).toBeInTheDocument();
 });
 
+test('chronicle settings: recordings whose files are still on the server are reported', async () => {
+  mockApi.mockImplementation(async (path, opts) => {
+    if (opts && opts.method === 'DELETE') return { ok: true, status: 200, data: { deleted: 3, pending: 2 } };
+    if (path === '/voice/voices') return { ok: true, status: 200, data: { available: false, voices: [] } };
+    return { ok: true, status: 200, data: { settings: { defaults: {} }, can_edit: true, effective: {} } };
+  });
+  const user = setupUser();
+  render(<DesignProvider><ToastProvider><ChronicleVoicePanel campaignId={4} /></ToastProvider></DesignProvider>);
+  await user.click(await screen.findByRole('button', { name: 'Delete all recordings' }));
+  await user.click(screen.getByRole('button', { name: 'Delete recordings' }));
+  expect(await screen.findByText(/Files still on the server.*: 2\./)).toBeInTheDocument();
+});
+
 test('chronicle settings: players do not see the delete button', async () => {
   mockApi.mockImplementation(async () => ({ ok: true, status: 200, data: { settings: { defaults: {} }, can_edit: false, effective: {} } }));
   render(<DesignProvider><ToastProvider><ChronicleVoicePanel campaignId={4} /></ToastProvider></DesignProvider>);

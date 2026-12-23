@@ -173,6 +173,15 @@ CREATE TABLE IF NOT EXISTS campaign_players (
 
 CREATE INDEX IF NOT EXISTS idx_campaign_players_user ON campaign_players(user_id);
 
+-- The playing character a member had when they left, given back when they return
+-- (services/playing_character.py). Same definition as database.ensure_campaign_former_players_table
+CREATE TABLE IF NOT EXISTS campaign_former_players (
+    campaign_id  INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    character_id INTEGER REFERENCES characters(id) ON DELETE SET NULL,
+    PRIMARY KEY (campaign_id, user_id)
+);
+
 -- -----------------------------------------------------------------------------
 -- character_locations (presence history)
 -- -----------------------------------------------------------------------------

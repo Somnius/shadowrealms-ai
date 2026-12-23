@@ -129,9 +129,20 @@ class WoDBookSyncer:
                 
                 # Check if resume is supported
                 if existing_size > 0 and response.status_code == 416:
-                    # Range not satisfiable - file is already complete
-                    self.skipped_files.append(str(local_path.relative_to(self.local_base_dir)))
-                    return True
+                    if not remote_size or remote_size == existing_size:
+                        # Range not satisfiable - file is already complete
+                        self.skipped_files.append(str(local_path.relative_to(self.local_base_dir)))
+                        return True
+                    # The local file is not the remote one (larger, or changed): fetch it whole
+                    response.close()
+                    resume = False
+                    existing_size = 0
+                    response = self.session.get(url, stream=True, timeout=30)
+                
+                if response.status_code != 206:
+                    # The server sent the whole file (Range ignored): don't append it to the part we have
+                    mode = 'wb'
+                    existing_size = 0
                 
                 if response.status_code not in [200, 206]:
                     if attempt < max_retries - 1:
@@ -236,7 +247,9 @@ class WoDBookSyncer:
             print(f"{indent}   Found {len(items['files'])} files")
             for file_url in items['files']:
                 local_path = self.get_local_path(file_url)
-                self.download_file(file_url, local_path)
+                # HTML is rewritten after the download, so its local size never matches: no resume
+                is_html = local_path.suffix.lower() in ['.html', '.htm']
+                self.download_file(file_url, local_path, resume=not is_html)
                 
                 # Rewrite HTML files
                 if local_path.suffix.lower() in ['.html', '.htm']:
@@ -413,15 +426,13 @@ class WoDBookSyncer:
                     # User chose to keep specific file(s)
                     keep_paths = set(saved_choice.get('keep_paths', []))
                     
-                    # Verify saved paths still exist and match hashes
-                    valid_choice = True
-                    for file_info in all_files:
-                        if file_info['relative'] in keep_paths:
-                            # Check if hash matches what was saved
-                            saved_hash = saved_choice.get('hash')
-                            if saved_hash and saved_hash != file_info['hash']:
-                                valid_choice = False
-                                break
+                    # Verify a kept file is still there and matches the saved hash. With none
+                    # left, applying the choice would delete every copy, so ask again.
+                    saved_hash = saved_choice.get('hash')
+                    kept_files = [f for f in all_files if f['relative'] in keep_paths]
+                    valid_choice = bool(kept_files) and all(
+                        not saved_hash or saved_hash == f['hash'] for f in kept_files
+                    )
                     
                     if valid_choice and keep_paths:
                         # Auto-apply saved choice

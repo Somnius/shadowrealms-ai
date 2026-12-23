@@ -766,9 +766,13 @@ def _chapter_brief(seq: Optional[int], ch: Dict[str, Any], lang: str) -> str:
 def era_messages(lang: str, numbered: Sequence[Tuple[int, Dict[str, Any]]], names: Sequence[str],
                  edition: str = "Vampire: The Masquerade") -> List[Dict[str, str]]:
     lang = "el" if lang == "el" else "en"
+    body = "\n\n".join(_chapter_brief(s, ch, lang) for s, ch in numbered)
+    # only the names the text uses, as for a night: players read this, and the full list holds
+    # NPCs and closed rooms they have not met
+    used = names_in_lines(names, [{"text": body}])
     return [
-        {"role": "system", "content": SYSTEM_ERA[lang].format(edition=edition, names=_names(names))},
-        {"role": "user", "content": "\n\n".join(_chapter_brief(s, ch, lang) for s, ch in numbered)},
+        {"role": "system", "content": SYSTEM_ERA[lang].format(edition=edition, names=_names(used))},
+        {"role": "user", "content": body},
     ]
 
 
@@ -779,9 +783,11 @@ def final_messages(lang: str, eras: Sequence[Dict[str, Any]], names: Sequence[st
     for i, e in enumerate(eras, 1):
         th = "; ".join(t["text"] for t in e.get("threads_open") or [])
         parts.append(f"[{i}]\n" + "\n".join(e.get("so_far") or []) + (f"\n{words(lang)['threads']}: {th}" if th else ""))
+    body = "\n\n".join(parts)
+    used = names_in_lines(names, [{"text": body}])
     return [
-        {"role": "system", "content": SYSTEM_FINAL[lang].format(edition=edition, names=_names(names))},
-        {"role": "user", "content": "\n\n".join(parts)},
+        {"role": "system", "content": SYSTEM_FINAL[lang].format(edition=edition, names=_names(used))},
+        {"role": "user", "content": body},
     ]
 
 
@@ -1075,8 +1081,11 @@ def eras_of(story: Sequence[Dict[str, Any]], size: int = ERA_SIZE) -> List[List[
 
 
 def era_hash(era: Sequence[Tuple[int, Dict[str, Any]]], lang: str) -> str:
+    # written_at too: a night written again from the same messages (Rewrite everything) has the same
+    # source_hash but a new text, and the digests must follow it
     src = {"v": PROMPT_VERSION, "lang": lang,
-           "ch": [(s, c.get("key"), c.get("source_hash"), c.get("visibility")) for s, c in era]}
+           "ch": [(s, c.get("key"), c.get("source_hash"), c.get("visibility"), str(c.get("written_at") or ""))
+                  for s, c in era]}
     return hashlib.sha1(json.dumps(src, sort_keys=True).encode()).hexdigest()
 
 
@@ -1141,13 +1150,23 @@ def _footer(lang: str, edited: bool = False, translated: bool = False) -> List[s
 
 
 # the footer as written since 0.26 ([text](url)) and before (<url>), so older edit copies lose it too
-_FOOTER_TAIL = re.compile(
-    r"\n*-{3,}\s*\n_[^\n]*_ · (?:<https://lefteros\.com/[^>\n]*>|\[lefteros\.com/[^\]\n]*\]\(https://lefteros\.com/[^)\n]*\))\s*$")
+_FOOTER_LINE = re.compile(
+    r"_[^\n]*_ · (?:<https://lefteros\.com/[^>\n]*>|\[lefteros\.com/[^\]\n]*\]\(https://lefteros\.com/[^)\n]*\))")
+_FOOTER_RULE = re.compile(r"-{3,}")
+_FOOTER_MAX = 1000  # characters; ours are far shorter, and a very long line is slow to match
 
 
 def strip_footer(text: str) -> str:
     """Markdown without its footer (the edit box starts from this; exports add the footer again)."""
-    return _FOOTER_TAIL.sub("", str(text or "")).rstrip() + "\n"
+    # only the last two lines are looked at: a pattern searched through the whole text took
+    # minutes on a long run of newlines or dashes
+    t = str(text or "").rstrip()
+    head, _, last = t.rpartition("\n")
+    if len(last) <= _FOOTER_MAX and _FOOTER_LINE.fullmatch(last):
+        above, _, rule = head.rstrip().rpartition("\n")
+        if _FOOTER_RULE.fullmatch(rule):
+            t = above
+    return t.rstrip() + "\n"
 
 
 def edited_markdown(text: str, lang: str, translated: bool = False) -> str:

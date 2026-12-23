@@ -23,7 +23,16 @@ from database import (
 )
 from services.play_suspension import suspended_json
 from routes.ui_language import parse_ui_language
-from services.request_validation import RequestValidationError
+from services.request_validation import RequestValidationError, image_data_url
+from services.account_bans import CLEAR_BAN_COLUMNS_SQL
+from services.account_identity import (
+    AccountFieldError,
+    clean_email,
+    clean_username,
+    is_archive_account,
+    taken_by_another,
+)
+from services.moderation_audit import log_moderation_action_cursor
 from services.gpu_monitor import gpu_monitor_service
 from services.log_safety import safe_log_value
 
@@ -217,14 +226,10 @@ def put_current_user_me():
 
         if "player_avatar_url" in data:
             pu = data["player_avatar_url"]
-            if pu is not None and pu != "":
-                if (
-                    not isinstance(pu, str)
-                    or len(pu) > MAX_PLAYER_AVATAR_URL_LEN
-                ):
-                    return jsonify({"error": "player_avatar_url is invalid or too large"}), 400
-            else:
-                pu = None
+            try:
+                pu = image_data_url(pu, "player_avatar_url", MAX_PLAYER_AVATAR_URL_LEN)
+            except RequestValidationError as ve:
+                return jsonify({"error": ve.public_message}), 400
             updates.append("player_avatar_url = %s")
             params.append(pu)
 
@@ -551,7 +556,7 @@ def update_user(user_id):
             return jsonify({'error': 'User not found'}), 404
         
         # Check permissions
-        if current_user['role'] not in ['admin', 'helper'] and current_user_id != user_id:
+        if current_user['role'] != 'admin' and current_user_id != user_id:
             return jsonify({'error': 'Access denied'}), 403
         
         # Get target user
@@ -560,30 +565,33 @@ def update_user(user_id):
         
         if not target_user:
             return jsonify({'error': 'User not found'}), 404
+        if is_archive_account(target_user['username'], target_user['email']):
+            return jsonify({'error': 'Cannot edit the system archive account'}), 400
         
         # Update fields
         updates = []
         params = []
+        changed = []
         
-        # Username update
-        if 'username' in data and data['username'] != target_user['username']:
-            # Check if username is already taken
-            cursor.execute("SELECT id FROM users WHERE username = %s AND id != %s", (data['username'], user_id))
-            if cursor.fetchone():
-                return jsonify({'error': 'Username already taken'}), 409
-            
-            updates.append("username = %s")
-            params.append(data['username'])
-        
-        # Email update
-        if 'email' in data and data['email'] != target_user['email']:
-            # Check if email is already taken
-            cursor.execute("SELECT id FROM users WHERE email = %s AND id != %s", (data['email'], user_id))
-            if cursor.fetchone():
-                return jsonify({'error': 'Email already taken'}), 409
-            
-            updates.append("email = %s")
-            params.append(data['email'])
+        # Username and email follow registration's rules; an unchanged value is left alone.
+        try:
+            if 'username' in data and data['username'] != target_user['username']:
+                username = clean_username(data['username'])
+                if taken_by_another(cursor, 'username', username, user_id):
+                    return jsonify({'error': 'Username already taken', 'code': 'USERNAME_TAKEN'}), 409
+                updates.append("username = %s")
+                params.append(username)
+                changed.append('username')
+
+            if 'email' in data and data['email'] != target_user['email']:
+                email = clean_email(data['email'])
+                if taken_by_another(cursor, 'email', email, user_id):
+                    return jsonify({'error': 'Email already taken', 'code': 'EMAIL_TAKEN'}), 409
+                updates.append("email = %s")
+                params.append(email)
+                changed.append('email')
+        except AccountFieldError as ve:
+            return jsonify({'error': ve.public_message, 'code': ve.code}), 400
         
         # Role update (admin only)
         if 'role' in data and data['role'] != target_user['role']:
@@ -595,14 +603,20 @@ def update_user(user_id):
             
             updates.append("role = %s")
             params.append(data['role'])
+            changed.append('role')
         
         # Active status update (admin only)
         if 'is_active' in data and data['is_active'] != target_user['is_active']:
             if current_user['role'] != 'admin':
                 return jsonify({'error': 'Only admins can change user status'}), 403
+            if not isinstance(data['is_active'], bool):
+                return jsonify({'error': 'is_active must be true or false'}), 400
             
             updates.append("is_active = %s")
             params.append(data['is_active'])
+            # Either way no ban is left: the account is on, or it is off for good.
+            updates.append(CLEAR_BAN_COLUMNS_SQL)
+            changed.append('is_active')
 
         if 'display_timezone' in data:
             try:
@@ -621,6 +635,9 @@ def update_user(user_id):
             
             query = f"UPDATE users SET {', '.join(updates)}, updated_at = %s WHERE id = %s"
             cursor.execute(query, params)
+            if changed and current_user_id != user_id:
+                log_moderation_action_cursor(cursor, user_id, current_user_id, 'edit_profile',
+                                             {'updated_fields': changed})
             
             db.commit()
             
@@ -630,7 +647,8 @@ def update_user(user_id):
         return get_user(user_id)
         
     except Exception as e:
-        logger.error(f"Error updating user {safe_log_value(user_id)}: {safe_log_value(e)}")
+        # The database error text can quote the whole row, password hash included.
+        logger.error(f"Error updating user {safe_log_value(user_id)}: {type(e).__name__}")
         return jsonify({'error': 'Failed to update user'}), 500
     finally:
         if 'db' in locals():
@@ -665,8 +683,9 @@ def delete_user(user_id):
             return jsonify({'error': 'User not found'}), 404
         
         # Soft delete - mark as inactive instead of removing
-        cursor.execute("UPDATE users SET is_active = FALSE, updated_at = %s WHERE id = %s", 
-                      (datetime.utcnow(), user_id))
+        cursor.execute(
+            f"UPDATE users SET is_active = FALSE, {CLEAR_BAN_COLUMNS_SQL}, updated_at = %s WHERE id = %s",
+            (datetime.utcnow(), user_id))
         
         db.commit()
         

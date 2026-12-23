@@ -100,3 +100,16 @@ def test_every_decorated_helper_runs_in_migrate_db():
     }
     assert decorated, "no decorated helpers found"
     assert decorated <= called, f"not run by migrate_db: {sorted(decorated - called)}"
+
+
+def test_playing_character_backfill_runs_once(db, monkeypatch):
+    """At every start it would put back a playing character the Storyteller cleared."""
+    import sqlite3
+
+    cur = sqlite3.connect(":memory:").cursor()
+    cur.execute("CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT)")
+    runs = []
+    monkeypatch.setattr(db, "backfill_campaign_players_active_character", lambda c: runs.append(c))
+    assert db.backfill_campaign_players_active_character_once(cur) is True
+    assert db.backfill_campaign_players_active_character_once(cur) is False
+    assert len(runs) == 1

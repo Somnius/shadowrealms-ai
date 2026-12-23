@@ -9,15 +9,19 @@ from __future__ import annotations
 import json
 import logging
 import os
+import secrets
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 import bcrypt
 
+from services.account_identity import ARCHIVE_EMAIL, ARCHIVE_USERNAME
+
 logger = logging.getLogger(__name__)
 
-ARCHIVE_USERNAME = "ic_history_archive"
-ARCHIVE_EMAIL = "ic-history-archive@system.invalid"
+
+class ArchiveAccountTaken(Exception):
+    """A regular account holds the archive account's name or email."""
 
 
 def _db_kind() -> str:
@@ -117,14 +121,19 @@ def _friendly_admin_delete_error(exc: BaseException) -> str:
 def get_or_create_archive_user_id(cursor) -> int:
     ph = _ph()
     cursor.execute(
-        f"SELECT id FROM users WHERE username = {ph}",
-        (ARCHIVE_USERNAME,),
+        f"SELECT id, username, email FROM users WHERE username = {ph} OR LOWER(email) = {ph}",
+        (ARCHIVE_USERNAME, ARCHIVE_EMAIL),
     )
-    row = cursor.fetchone()
-    rid = _row_id(row)
-    if rid is not None:
-        return rid
-    pw = bcrypt.hashpw(b"<invalid>", bcrypt.gensalt()).decode("utf-8")
+    rows = cursor.fetchall()
+    for row in rows:
+        uname, email = (row["username"], row["email"]) if isinstance(row, dict) else (row[1], row[2])
+        if uname == ARCHIVE_USERNAME and str(email or "").lower() == ARCHIVE_EMAIL:
+            return _row_id(row)
+    if rows:
+        # Never hand deleted players' messages to an account somebody else controls.
+        raise ArchiveAccountTaken()
+    # A random password nobody knows.
+    pw = bcrypt.hashpw(secrets.token_hex(32).encode("ascii"), bcrypt.gensalt()).decode("utf-8")
     db = _db_kind()
     if db == "postgresql":
         cursor.execute(
@@ -355,6 +364,13 @@ def delete_player_account_preserving_chats(
             archive_id,
         )
         return True, "", stats
+    except ArchiveAccountTaken:
+        conn.rollback()
+        logger.error("Account deletion refused: a regular account holds the archive name or email")
+        return False, (
+            f"Could not delete this account: another account uses the reserved name "
+            f"'{ARCHIVE_USERNAME}' or its email. Rename that account first, then try again."
+        ), {}
     except Exception as e:
         conn.rollback()
         logger.exception("delete_player_account_preserving_chats failed: %s", e)

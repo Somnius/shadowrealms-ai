@@ -27,6 +27,14 @@ test('renders rituals with their level and source', () => {
   expect(screen.getByText('Level 1 · bought with XP')).toBeInTheDocument();
 });
 
+test('shows the forge notes with and without a background', () => {
+  const { rerender } = render(<V5CharacterSheetView character={{ ...character({}), merits_flaws: { entries: [], notes: 'Haven approved' } }} />);
+  expect(screen.getByText('Haven approved')).toBeInTheDocument();
+  rerender(<V5CharacterSheetView character={{ ...character({}), background: 'Born in Vienna', merits_flaws: { notes: 'Haven approved' } }} />);
+  expect(screen.getByText('Born in Vienna')).toBeInTheDocument();
+  expect(screen.getByText('Haven approved')).toBeInTheDocument();
+});
+
 test('no rituals block without rituals', () => {
   render(<V5CharacterSheetView character={character({})} />);
   expect(screen.queryByText('Rituals')).toBeNull();

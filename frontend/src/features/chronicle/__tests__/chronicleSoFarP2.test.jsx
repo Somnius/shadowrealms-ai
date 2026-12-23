@@ -64,7 +64,7 @@ test('the Storyteller edits one Markdown box and saves it with PUT', async () =>
         saved = opts.body;
         return { ok: true, data: { markdown: opts.body.markdown, edited: true, newer: false } };
       }
-      return { ok: true, data: { markdown: '# Athens\n\nΗ ιστορία.', edited: false, newer: false } };
+      return { ok: true, data: { markdown: '# Athens\n\nΗ ιστορία.', base: 'opened-hash', edited: false, newer: false } };
     }
     return { ok: true, data: saved ? { ...written, edit: { edited: true, newer: false } } : written };
   });
@@ -75,7 +75,7 @@ test('the Storyteller edits one Markdown box and saves it with PUT', async () =>
   expect(box).toHaveValue('# Athens\n\nΗ ιστορία.');
   await user.type(box, ' Και κάτι δικό μου.');
   await user.click(screen.getByRole('button', { name: 'Save my edit' }));
-  await waitFor(() => expect(saved).toEqual({ markdown: '# Athens\n\nΗ ιστορία. Και κάτι δικό μου.' }));
+  await waitFor(() => expect(saved).toEqual({ markdown: '# Athens\n\nΗ ιστορία. Και κάτι δικό μου.', base: 'opened-hash' }));
   expect(await screen.findByText(/Exports of the story use your edited copy/)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Edit my copy' })).toBeInTheDocument();
 });

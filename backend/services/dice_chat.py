@@ -26,6 +26,7 @@ from services.location_access import (
     location_is_open,
     user_can_bypass_closed_location,
 )
+from services.play_suspension import suspension_for
 
 logger = logging.getLogger(__name__)
 
@@ -109,7 +110,12 @@ def resolve_speaker(cursor, user_id: int, campaign_id: int, speak_as: Optional[s
     playing = None
     if not character_id and str(speak_as or "character").strip().lower() == "character":
         playing = effective_playing_character_id(cursor, int(user_id), int(campaign_id))
-    return choose_speaker(speak_as, can_staff, character_id, playing)
+    speaker = choose_speaker(speak_as, can_staff, character_id, playing)
+    # A player's own suspended character neither rolls nor speaks (staff rolling for it still can).
+    held = suspension_for(cursor, character_id, user_id) or suspension_for(cursor, speaker[1], user_id)
+    if held:
+        raise DicePostError(held, 403)
+    return speaker
 
 
 def _insert(cursor, campaign_id, location_id, user_id, character_id, message_type, content,
@@ -157,13 +163,16 @@ def fetch_messages(cursor, message_ids: List[int]) -> List[dict]:
     if not message_ids:
         return []
     from routes.messages import _message_dict_from_row
+    from services.chat_images import image_ref_sql
 
+    avatar = image_ref_sql("user", "u.id", "u.player_avatar_url")
+    portrait = image_ref_sql("character", "c.id", "c.portrait_url")
     cursor.execute(
-        """
+        f"""
         SELECT m.id, m.campaign_id, m.location_id, m.user_id, m.character_id, m.message_type,
                m.content, m.role, m.created_at, u.username, u.role AS poster_role,
-               u.player_avatar_url AS player_avatar_url, c.name AS character_name,
-               c.portrait_url AS character_portrait_url, m.ai_message_kind, m.speaker_mode,
+               {avatar} AS player_avatar_url, c.name AS character_name,
+               {portrait} AS character_portrait_url, m.ai_message_kind, m.speaker_mode,
                camp.created_by AS campaign_created_by
         FROM messages m
         JOIN users u ON m.user_id = u.id
@@ -182,13 +191,15 @@ def embed_line(message: Optional[dict]) -> None:
     if not message:
         return
     try:
-        from services.rag_service import get_rag_service
+        from services.rag_service import queue_message_embedding
 
-        get_rag_service().store_message_embedding(
+        # Hidden rolls are left out there (kind).
+        queue_message_embedding(
             message_id=message["id"], campaign_id=message["campaign_id"],
             location_id=message["location_id"], user_id=message["user_id"],
             content=message["content"], role=message["role"],
             character_name=message.get("character_name"),
+            kind=message.get("ai_message_kind"),
         )
     except Exception as e:  # noqa: BLE001
         logger.warning("Failed to embed dice line: %s", e)

@@ -15,7 +15,7 @@ export default function ChronicleArchivesPanel({ admin = false }) {
   const [rows, setRows] = useState(null);
   const [days, setDays] = useState(30);
   const [failed, setFailed] = useState(false);
-  const toast = useOptionalToast();
+  const toaster = useOptionalToast();
   const lang = getLanguage();
 
   const load = useCallback(() => {
@@ -34,8 +34,8 @@ export default function ChronicleArchivesPanel({ admin = false }) {
   const download = async (a, which) => {
     const suffix = which === 'minutes' ? (lang === 'el' ? 'πρακτικά' : 'minutes') : (lang === 'el' ? 'μεταγραφή' : 'transcript');
     const res = await downloadMarkdown(`/chronicle-archives/${a.id}/${which}`, mdFileName(a.campaign_name, suffix, 'md'));
-    if (!res.ok && toast) {
-      toast({
+    if (!res.ok && toaster) {
+      toaster.toast({
         tone: 'danger',
         title: res.status === 410
           ? t('chronicle:archives.missing', 'The archive files are no longer on the server.')

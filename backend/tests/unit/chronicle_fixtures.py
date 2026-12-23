@@ -133,6 +133,7 @@ def db(rows=None, marks=(), language=None):
     from database import CHRONICLE_TABLES_SQL, sqlite_ddl
 
     raw = sqlite3.connect(":memory:", check_same_thread=False)
+    raw.create_function("pg_advisory_xact_lock", 2, lambda a, b: None)  # route tests switch _pg() on
     raw.executescript(SCHEMA)
     for stmt in CHRONICLE_TABLES_SQL:
         raw.execute(sqlite_ddl(stmt))

@@ -74,7 +74,7 @@ def get_db():
     
     if db_type == 'postgresql':
         # PostgreSQL connection
-        logger.info("Connecting to PostgreSQL database...")
+        logger.debug("Connecting to PostgreSQL database...")
         conn = psycopg2.connect(
             dbname=os.getenv('DATABASE_NAME') or os.getenv('POSTGRES_DB', 'shadowrealms_db'),
             user=os.getenv('DATABASE_USER') or os.getenv('POSTGRES_USER', 'shadowrealms'),
@@ -601,6 +601,20 @@ def ensure_campaign_players_active_character_id_column(cursor):
             )
 
 
+@once_per_process
+def ensure_campaign_former_players_table(cursor):
+    """The playing character a member had when they left, given back when they return
+    (services/playing_character.py)."""
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS campaign_former_players (
+            campaign_id  INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+            user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            character_id INTEGER REFERENCES characters(id) ON DELETE SET NULL,
+            PRIMARY KEY (campaign_id, user_id)
+        )
+    """)
+
+
 def backfill_campaign_players_active_character(cursor):
     """One-time align membership active PC with users.active_character_id when campaign matches."""
     db_type = os.getenv("DATABASE_TYPE", "sqlite").lower()
@@ -631,6 +645,23 @@ def backfill_campaign_players_active_character(cursor):
               AND (ch.is_active IS NULL OR ch.is_active = 1)
             """
         )
+
+
+PLAYING_CHARACTER_BACKFILL_KEY = "migration.playing_character_backfill"
+
+
+def backfill_campaign_players_active_character_once(cursor):
+    """Run the backfill on the first start only (marker in app_settings, same transaction).
+
+    Run at every start it would put back a playing character that a Storyteller cleared or that
+    was deleted, for accounts that still have the legacy users.active_character_id.
+    """
+    cursor.execute(f"SELECT 1 FROM app_settings WHERE key = '{PLAYING_CHARACTER_BACKFILL_KEY}'")
+    if cursor.fetchone():
+        return False
+    backfill_campaign_players_active_character(cursor)
+    cursor.execute(f"INSERT INTO app_settings (key, value) VALUES ('{PLAYING_CHARACTER_BACKFILL_KEY}', 'done')")
+    return True
 
 
 @once_per_process
@@ -1617,6 +1648,7 @@ def migrate_db():
                 ensure_users_self_switch_playing_character_column(cursor)
                 ensure_users_restrict_self_join_new_chronicles_column(cursor)
                 ensure_campaign_players_active_character_id_column(cursor)
+                ensure_campaign_former_players_table(cursor)
                 ensure_campaigns_listing_columns(cursor)
                 ensure_rules_edition_columns(cursor)
                 ensure_campaigns_creation_settings_column(cursor)
@@ -1643,10 +1675,10 @@ def migrate_db():
                 ensure_downtime_tables(cursor)
                 ensure_campaigns_language_column(cursor)
                 ensure_chronicle_tables(cursor)
-                backfill_campaign_players_active_character(cursor)
                 from services.ai_runtime_settings import ensure_app_settings_table
 
                 ensure_app_settings_table(cursor)
+                backfill_campaign_players_active_character_once(cursor)
                 # Last statement of the block: the helpers become no-ops only once this COMMIT succeeded.
                 conn.commit()
         except Exception as e:
@@ -2000,6 +2032,7 @@ def migrate_db():
         ensure_users_self_switch_playing_character_column(cursor)
         ensure_users_restrict_self_join_new_chronicles_column(cursor)
         ensure_campaign_players_active_character_id_column(cursor)
+        ensure_campaign_former_players_table(cursor)
         ensure_campaigns_listing_columns(cursor)
         ensure_rules_edition_columns(cursor)
         ensure_campaigns_creation_settings_column(cursor)
@@ -2023,10 +2056,10 @@ def migrate_db():
         ensure_locations_player_access_columns(cursor)
         ensure_dice_tables(cursor, 'sqlite')
         ensure_downtime_tables(cursor)
-        backfill_campaign_players_active_character(cursor)
         from services.ai_runtime_settings import ensure_app_settings_table
 
         ensure_app_settings_table(cursor)
+        backfill_campaign_players_active_character_once(cursor)
         conn.commit()
         conn.close()
         logger.info("✅ Database migration completed")

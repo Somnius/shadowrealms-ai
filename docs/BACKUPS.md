@@ -25,11 +25,11 @@ They're kept in `~/.local/share/shadowrealms/backups` on the native install and 
 scripts/sr-backup.sh create [--tag TAG] [--no-voice] [--with-secrets]
 scripts/sr-backup.sh list
 scripts/sr-backup.sh verify NAME          # checks every part against the manifest
-scripts/sr-backup.sh restore NAME --yes
+scripts/sr-backup.sh restore NAME --yes [--no-pre-backup]
 scripts/sr-backup.sh prune [KEEP]         # keeps the newest KEEP nightly backups (default 7)
 ```
 
-It works on the install `./site.sh` drives (`SR_MODE` in `.env`). On Docker it runs `pg_dump` inside the database container, so the versions always match.
+It works on the install `./site.sh` drives (`SR_MODE` in `.env`). On Docker it runs `pg_dump` inside the database container, so the versions always match, and it reads and writes the voice clips and chronicle archives through a short-lived backend container, because those folders belong to the containers' users.
 
 - A second backup can't start while one runs (a lock file). The panel reads the same lock, so it shows a running backup whichever worker answers.
 - It checks for free space first and writes to a `.partial` file, renamed only when it's complete.
@@ -42,11 +42,15 @@ scripts/sr-backup.sh restore sr-native-20261221-040012-nightly.tar --yes
 ```
 
 Restore:
-1. checks the sums and that the backup's PostgreSQL major version matches the server;
+1. checks the sums, that the backup's PostgreSQL major version matches the server, and that it can write where the files go;
 2. makes a `pre-restore` backup of what's there now, so a restore can be undone;
 3. stops the site;
-4. restores the database (`pg_restore --clean`, in one transaction), ChromaDB, the voice clips and the invite codes;
+4. replaces the database (in one transaction: if it fails, the old one stays), ChromaDB, the voice clips and the invite codes;
 5. starts the site again.
+
+The site can be running or stopped; if PostgreSQL is down, restore starts it. The database is replaced whole, so a backup from before an upgrade also works: tables the newer version added are dropped, and the backend adds them again, empty, when it starts.
+
+If the database is too damaged for step 2, `--no-pre-backup` skips it. Then there is nothing to go back to, so copy the data folder first.
 
 ## From the admin panel
 

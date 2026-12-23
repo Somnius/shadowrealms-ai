@@ -46,6 +46,7 @@
   },
   "loading": "Unsealing the room…",
   "loadFailed": "Could not load this room",
+  "loadRetry": "Try again",
   "empty": {
     "title": "No whispers yet",
     "body": "Start the conversation in {{room}}."
@@ -73,6 +74,7 @@
     "aiAdminOnly": "Only site administrators can use /ai commands (everyone can use /ai explain). Use the dice button to roll.",
     "chatUsage": "Usage: /chat followed by your message to the AI assistant.",
     "saveFailed": "Your message could not be saved.",
+    "tooLong": "Your message is too long: at most {{max}} characters.",
     "aiSaveFailed": "The Storyteller’s reply could not be saved.",
     "slashFailed": "Slash command failed",
     "aiFailed": "The Storyteller could not answer."

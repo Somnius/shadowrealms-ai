@@ -163,7 +163,7 @@ def test_free_text_is_capped_and_single_line():
         "clan": "Brujah",
         "chronicle_tenets": [long] * 100,
         "touchstones": [{"name": inject, "conviction": long}] * 100,
-        "disciplines": [{"name": long, "dots": 2, "powers": [long] * 100}] * 100,
+        "disciplines": [{"name": long, "level": 2, "powers": [long] * 100}] * 100,
         "advantages": [inject] * 100,
     }
     row = {"name": long, "system_type": "vampire", "wod_meta": json.dumps(meta), "background": inject}
@@ -401,3 +401,32 @@ def test_the_ai_context_carries_a_classic_characters_ghouls(ai_routes, monkeypat
     assert text.startswith("Character: Theodore Doukas")
     assert "Retainers of Theodore Doukas (ghouls" in text and "Retainer: Marta Ionescu (ghoul)" in text
     assert "Blood Pool 6/10" in text
+
+
+def test_v5_prompt_lists_only_what_the_creation_check_counts():
+    row = {
+        "name": "X", "system_type": "vampire",
+        "attributes": json.dumps({"strength": 2, "power": 90}),
+        "skills": json.dumps({"physical": {"brawl": 2, "ninjutsu": 80}}),
+        "wod_meta": json.dumps({"disciplines": [
+            {"name": "Potence", "level": 2, "dots": 70}, {"name": "Dominate", "level": 0, "dots": 60}]}),
+    }
+    text = format_character_for_prompt(row, "v5")
+    assert "Disciplines: Potence 2" in text
+    for bad in ("70", "Dominate", "90", "Ninjutsu"):
+        assert bad not in text
+    # a classic sheet stored with an infinite number still formats
+    format_character_for_prompt({"name": "Y", "attributes": '{"strength": Infinity}'}, "classic")
+
+
+def test_v5_prompt_leaves_out_unchecked_merit_entries():
+    mf = {"entries": [{"name": "Dominate", "points": 60}], "notes": "Haven by the docks"}
+    row = {"name": "X", "system_type": "vampire", "merits_flaws": json.dumps(mf)}
+    for meta in ({"advantages": [{"name": "Resources", "dots": 2}]}, {"creation": {"validated": True}}):
+        text = format_character_for_prompt({**row, "wod_meta": json.dumps(meta)}, "v5")
+        assert "Dominate" not in text and "Merits/Flaws: Haven by the docks" in text
+    # an older sheet with nothing in wod_meta still lists its entries
+    assert "Dominate 60" in format_character_for_prompt({**row, "wod_meta": "{}"}, "v5")
+    thin = {"clan": "Thin-blood", "thin_blood_merits": ["Day Drinker"], "thin_blood_flaws": ["Bestial Temper"]}
+    lines = format_character_for_prompt({**row, "wod_meta": json.dumps(thin)}, "v5").split("\n")
+    assert "Thin-blood Merits: Day Drinker" in lines and "Thin-blood Flaws: Bestial Temper" in lines

@@ -33,6 +33,7 @@ Storage (docs/CHARACTER_SHEET_BLOCKS.md): `attributes` flat {key: dots}; classic
 
 from __future__ import annotations
 
+import math
 import json
 import re
 import unicodedata
@@ -162,7 +163,7 @@ COMMON_POOLS = {
 MAX_TAGS = 4
 MAX_TRAITS = 3
 _TAG_RE = re.compile(
-    r"\[\[?\s*(?:roll|dice|ρίψη|ριψη|ρίξη|ριξη|ζαριά|ζαρια)\s*:\s*([^\[\]\n]{1,200}?)\s*\]\]?",
+    r"\[\[?\s*(?:roll|dice|ρίψη|ριψη|ρίξη|ριξη|ζαριά|ζαρια)\s*:([^\[\]\n]{1,240})\]\]?",
     re.IGNORECASE,
 )
 _DIFF_RE = re.compile(
@@ -198,7 +199,7 @@ def _num(v: Any) -> Optional[int]:
     if isinstance(v, int):
         return v
     if isinstance(v, float):
-        return int(v)
+        return int(v) if math.isfinite(v) else None
     if isinstance(v, str) and v.strip().lstrip("-").isdigit():
         return int(v.strip())
     return None
@@ -229,7 +230,12 @@ def edition_of(edition: Any) -> str:
 # --- the sheet as a trait table ----------------------------------------------------------------
 
 
-def _named_dots(items: Any) -> Dict[str, Tuple[str, int]]:
+_DOTS_KEYS = ("dots", "level", "rating", "value", "points")
+# A V5 Discipline row is {name, level, powers}: `level` is what the creation check counted.
+_V5_DOTS_KEYS = ("level",)
+
+
+def _named_dots(items: Any, dots_keys: Tuple[str, ...] = _DOTS_KEYS) -> Dict[str, Tuple[str, int]]:
     """[{name, dots|level|rating}] or {name: dots} → {norm(name): (label, dots)}."""
     out: Dict[str, Tuple[str, int]] = {}
     if isinstance(items, dict):
@@ -247,7 +253,7 @@ def _named_dots(items: Any) -> Dict[str, Tuple[str, int]]:
         if not name:
             continue
         dots = None
-        for k in ("dots", "level", "rating", "value", "points"):
+        for k in dots_keys:
             dots = _num(it.get(k))
             if dots is not None:
                 break
@@ -266,14 +272,17 @@ class Sheet:
         self.skills = _json(row.get("skills"), {})
         self.meta = _json(row.get("wod_meta"), {})
         vamp = self.meta.get("vampire") if isinstance(self.meta.get("vampire"), dict) else {}
-        self.src = {**vamp, **self.meta}  # classic sheets may nest vampire data
+        # classic sheets may nest vampire data; a V5 sheet is flat
+        self.src = self.meta if self.edition == V5 else {**vamp, **self.meta}
         # {norm key: (kind, canonical key, label, dots, category)}
         self.traits: Dict[str, Tuple[str, str, str, int, str]] = {}
         groups = V5_ATTRIBUTES if self.edition == V5 else CLASSIC_ATTRIBUTES
         for cat, keys in groups.items():
             for k in keys:
                 self.traits[norm(k)] = ("attribute", k, _label(k), _num(self.attrs.get(k)) or 0, cat)
-        for k, v in self.attrs.items():  # unknown extra attributes on the sheet
+        # Unknown extra attributes on the sheet. Not in V5: its Attributes and Skills are a
+        # fixed list, and the creation check only counts those.
+        for k, v in ({} if self.edition == V5 else self.attrs).items():
             if norm(k) not in self.traits and _num(v) is not None:
                 self.traits[norm(k)] = ("attribute", k, _label(k), _num(v), "")
         if self.edition == V5:
@@ -281,9 +290,6 @@ class Sheet:
                 g = self.skills.get(cat) if isinstance(self.skills.get(cat), dict) else {}
                 for k in keys:
                     self.traits[norm(k)] = ("skill", k, _label(k), _num(g.get(k)) or 0, cat)
-                for k, v in g.items():
-                    if norm(k) not in self.traits and _num(v) is not None:
-                        self.traits[norm(k)] = ("skill", k, _label(k), _num(v), cat)
         else:
             custom = self.skills.get("custom") if isinstance(self.skills.get("custom"), dict) else {}
             for cat, keys in CLASSIC_ABILITIES.items():
@@ -299,7 +305,11 @@ class Sheet:
                         self.traits.setdefault(norm(lab), ("ability", norm(lab), lab, _num(it.get("dots")) or 0, cat))
                         if it.get("key"):
                             self.traits.setdefault(norm(it["key"]), ("ability", norm(lab), lab, _num(it.get("dots")) or 0, cat))
-        for nk, (lab, dots) in _named_dots(self.src.get("disciplines")).items():
+        disc_keys = _V5_DOTS_KEYS if self.edition == V5 else _DOTS_KEYS
+        discs = self.src.get("disciplines")
+        if self.edition == V5:  # a row without a name is one the check never saw
+            discs = [d for d in discs if isinstance(d, dict) and d.get("name")] if isinstance(discs, list) else []
+        for nk, (lab, dots) in _named_dots(discs, disc_keys).items():
             self.traits.setdefault(nk, ("discipline", nk, lab, dots, ""))
         if self.edition == CLASSIC:
             for nk, (lab, dots) in _named_dots(self.src.get("backgrounds")).items():

@@ -66,7 +66,7 @@ function CharacterCard({ campaign, character, onOpenSheet, onPortrait, toast }) 
           {t('play:panel.portrait', 'Portrait')}
         </Button>
         <SheetPdfButton character={character} />
-        <input ref={fileRef} type="file" accept="image/*" className="sr-visually-hidden" tabIndex={-1} onChange={pick} aria-hidden="true" />
+        <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/avif,image/bmp" className="sr-visually-hidden" tabIndex={-1} onChange={pick} aria-hidden="true" />
       </div>
     </div>
   );

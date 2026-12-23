@@ -135,3 +135,30 @@ test('the unsent draft survives a remount (language switch) and is per room; sen
   await waitFor(() => expect(again.input.value).toBe(''));
   expect(sessionStorage.getItem('sr_draft_1:3:7')).toBeNull();
 });
+
+test('a failed send comes back in front of what was typed meanwhile', async () => {
+  const u = setupUser();
+  let settle;
+  const onSend = jest.fn(() => new Promise((resolve) => (settle = resolve)));
+  const { input } = renderComposer({ onSend, draftKey: '1:3:7' });
+  await u.type(input, 'a long post{Enter}');
+  await u.type(input, 'n');
+  settle(false);
+  await waitFor(() => expect(input.value).toBe('a long post\nn'));
+  expect(sessionStorage.getItem('sr_draft_1:3:7')).toContain('a long post');
+});
+
+test('a send that fails after a room switch goes back to its own room’s draft', async () => {
+  const u = setupUser();
+  let settle;
+  const onSend = jest.fn(() => new Promise((resolve) => (settle = resolve)));
+  const props = { roomName: 'Elysium', speakAs: 'character', voices: voiceOptions({ character, user, canStaff: false }), onSpeakAsChange: jest.fn(), character, onSend };
+  const { rerender } = render(<DesignProvider><Composer {...props} draftKey="1:3:7" /></DesignProvider>);
+  const input = screen.getByRole('combobox', { name: /message elysium/i });
+  await u.type(input, 'secret to A{Enter}');
+  rerender(<DesignProvider><Composer {...props} draftKey="1:3:8" /></DesignProvider>);
+  settle(false);
+  await waitFor(() => expect(sessionStorage.getItem('sr_draft_1:3:7')).toContain('secret to A'));
+  expect(input.value).toBe('');
+  expect(sessionStorage.getItem('sr_draft_1:3:8') || '').not.toContain('secret');
+});

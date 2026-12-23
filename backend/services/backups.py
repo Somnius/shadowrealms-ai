@@ -21,6 +21,7 @@ import threading
 import time
 from datetime import datetime
 from typing import Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,17 @@ def path_of(name: str) -> Optional[str]:
     return p if os.path.isfile(p) else None
 
 
+def local_now(ts: Optional[float] = None) -> datetime:
+    """The server's local wall-clock time (naive), also when the process itself runs with TZ=UTC
+    as the native backend does: the nightly hour and the backup names are local (docs/BACKUPS.md)."""
+    try:
+        with open("/etc/localtime", "rb") as f:
+            zone = ZoneInfo.from_file(f)
+    except (OSError, ValueError):
+        return datetime.fromtimestamp(ts) if ts is not None else datetime.now()
+    return datetime.fromtimestamp(time.time() if ts is None else ts, zone).replace(tzinfo=None)
+
+
 def list_backups() -> List[Dict]:
     d = backup_dir()
     out = []
@@ -76,7 +88,7 @@ def list_backups() -> List[Dict]:
         out.append({
             "name": n,
             "size": st.st_size,
-            "created": datetime.fromtimestamp(st.st_mtime).isoformat(timespec="seconds"),
+            "created": local_now(st.st_mtime).isoformat(timespec="seconds"),
             "nightly": n.endswith("-nightly.tar"),
             "secrets": n.endswith("-secrets.tar"),
             "downloadable": downloadable(n),
@@ -137,6 +149,7 @@ def status() -> Dict:
 def _run(args: List[str], timeout: int = 1800) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     env["SR_BACKUP_MODE"] = mode()
+    env.pop("TZ", None)  # the script names backups by the server's local time, not this process's UTC
     return subprocess.run([SCRIPT, *args], capture_output=True, text=True, timeout=timeout, env=env)
 
 
@@ -220,7 +233,7 @@ def _loop() -> None:
     while True:
         try:
             if (nightly_on() and time.time() >= retry_after and not status()["running"]
-                    and nightly_due(datetime.now(), list_backups(), _hour())):
+                    and nightly_due(local_now(), list_backups(), _hour())):
                 with _status_lock:
                     _local_running = True
                 if _create_job("nightly"):

@@ -13,7 +13,10 @@ from __future__ import annotations
 import re
 from typing import Any, Optional
 
+from services.chat_images import IMAGE_TYPES
+
 _INT_STR = re.compile(r"^\s*[+-]?\d+\s*$")
+_IMAGE_DATA_URL = re.compile(r"data:image/(?:%s);base64,[A-Za-z0-9+/]+=*" % "|".join(IMAGE_TYPES), re.IGNORECASE)
 
 
 class RequestValidationError(ValueError):
@@ -107,4 +110,17 @@ def chat_text(value: Any, name: str = "message", max_len: int = 8000) -> str:
         raise RequestValidationError(f"{name} is required")
     if len(value) > max_len:
         raise RequestValidationError(f"{name} is too long (max {max_len} characters)")
+    return value
+
+
+def image_data_url(value: Any, name: str, max_len: int) -> Optional[str]:
+    """
+    An uploaded picture as the app saves it: a ``data:image/...;base64,`` URL of a
+    type chat can show (chat_images.IMAGE_TYPES). ``None`` / ``""`` → ``None``. Addresses of other servers are refused, because every viewer's browser would
+    load them and show that server who is online.
+    """
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or len(value) > max_len or not _IMAGE_DATA_URL.fullmatch(value):
+        raise RequestValidationError(f"{name} is invalid or too large")
     return value

@@ -241,6 +241,9 @@ def post_job(campaign_id):
             return jsonify({"error": "forbidden"}), 403
         if not cj._pg():  # no writer thread without PostgreSQL: the job would never run
             return jsonify({"error": "no_worker"}), 503
+        # Before the checks: a job left running by a worker that died is picked up by this one,
+        # even when this request is refused with job_running.
+        cj.ensure_worker()
         try:
             if scope == "translate":
                 camp = cj.campaign_row(cur, campaign_id)
@@ -277,6 +280,7 @@ def job(campaign_id, job_id):
         if request.method == "DELETE":
             if a != "st":  # helpers read and export only
                 return jsonify({"error": "forbidden"}), 403
+            cj.ensure_worker()  # a cancel needs a writer thread to act on it
             if not cj.cancel_job(cur, campaign_id, job_id):
                 conn.rollback()
                 row = cj.get_job(cur, campaign_id, job_id)
@@ -546,7 +550,9 @@ def edit_copy(campaign_id):
                 if len(text) > cj.EDIT_MAX_CHARS:
                     return jsonify({"error": "too_long", "max": cj.EDIT_MAX_CHARS}), 413
                 text = cd.strip_footer(text.replace("\r\n", "\n"))
-            if not cj.save_edit(cur, campaign_id, lang, None if keep else text, uid, keep=keep):
+            base = body.get("base")
+            if not cj.save_edit(cur, campaign_id, lang, None if keep else text, uid, keep=keep,
+                                base=base if isinstance(base, str) and 0 < len(base) <= 64 else None):
                 conn.rollback()
                 return jsonify({"error": "no_digest"}), 409
             conn.commit()
@@ -563,7 +569,7 @@ def edit_copy(campaign_id):
             text = cd.strip_footer(raw["_edited_markdown"])
         else:
             text = cd.strip_footer(_story(cur, camp, "st", lang=lang, table_talk=False)[0])
-        return jsonify({"lang": lang, "markdown": text, "max": cj.EDIT_MAX_CHARS, **state})
+        return jsonify({"lang": lang, "markdown": text, "max": cj.EDIT_MAX_CHARS, "base": cj.edit_base(raw), **state})
     finally:
         conn.close()
 

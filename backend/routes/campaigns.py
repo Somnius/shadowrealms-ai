@@ -14,8 +14,8 @@ from services.rules_edition import V5, edition_of, normalize_rules_edition, vali
 from services.creation_settings import normalize_creation_settings, validate_creation_settings
 from services.v5_catalog import book_ids
 from services.request_validation import RequestValidationError
-from services.rag_service import create_rag_service
-from services.embedding_service import create_embedding_service
+from services.rag_service import QUERY_EMBED_TIMEOUT_SEC, get_rag_service as shared_rag_service
+from services.embedding_service import create_embedding_service, embedding_timeout
 from database import (
     ensure_campaigns_creation_settings_column,
     get_db,
@@ -30,10 +30,12 @@ from database import (
     ensure_campaign_players_active_character_id_column,
 )
 from services.moderation_audit import log_moderation_action_cursor
-from services.play_suspension import suspended_json
+from services.play_suspension import suspension_for
 from services.playing_character import (
     effective_playing_character_id,
     is_campaign_storyteller_or_staff,
+    keep_playing_character,
+    restore_playing_character,
 )
 from services.log_safety import safe_log_value
 
@@ -99,9 +101,42 @@ def _fetch_ooc_lobby_location_ids(cursor, campaign_id: int) -> list:
 
 
 def get_rag_service():
-    """Get RAG service instance"""
-    config = current_app.config
-    return create_rag_service(config)
+    """The shared RAG service (one Chroma client per process, not one per call)."""
+    return shared_rag_service()
+
+
+MEMORY_SEARCH_TYPES = ('campaigns', 'characters', 'world', 'sessions', 'rules', 'messages')
+MEMORY_SEARCH_MAX = 20
+
+
+def _memory_access_error(cursor, user_id, campaign_id, write=False):
+    """Who may use the raw AI memory routes of a chronicle. None when allowed, else the answer.
+
+    The memory holds every room's lines (closed rooms and hidden rolls too) and feeds every
+    Storyteller prompt of the chronicle, so players get neither side: reading is for the
+    Storyteller, site admins and helpers who are members, writing for the Storyteller and
+    site admins.
+    """
+    cursor.execute("""
+        SELECT created_by FROM campaigns
+        WHERE id = %s AND (created_by = %s OR id IN (
+            SELECT campaign_id FROM campaign_players WHERE user_id = %s
+        ))
+    """, (campaign_id, user_id, user_id))
+    row = cursor.fetchone()
+    cursor.execute("SELECT role FROM users WHERE id = %s", (user_id,))
+    role = (cursor.fetchone() or {}).get('role')
+    if role == 'admin':
+        cursor.execute("SELECT 1 FROM campaigns WHERE id = %s", (campaign_id,))
+        if cursor.fetchone():
+            return None
+        return jsonify({'error': 'Campaign not found'}), 404
+    if not row:
+        return jsonify({'error': 'Campaign not found'}), 404
+    if str(row['created_by']) == str(user_id) or (role == 'helper' and not write):
+        return None
+    return jsonify({'error': 'Only the Storyteller can use the chronicle memory'}), 403
+
 
 def get_embedding_service():
     """Get embedding service instance"""
@@ -201,24 +236,31 @@ def create_campaign():
             logger.error(f"Failed to create OOC room for campaign {campaign_id}: {e}")
             # Don't fail campaign creation if OOC room fails
         
-        # Store campaign data in RAG system
-        rag_service = get_rag_service()
-        campaign_data = {
-            'name': data['name'],
-            'description': data['description'],
-            'game_system': data['game_system'],
-            'rules_edition': rules_edition,
-            'settings': data.get('settings', {}),
-            'world_info': data.get('world_info', {}),
-            'created_at': datetime.now().isoformat()
-        }
-        
-        memory_id = rag_service.store_campaign_data(campaign_id, campaign_data)
-        
-        # Store initial world data if provided
-        if 'world_info' in data:
-            world_memory_id = rag_service.store_world_data(campaign_id, data['world_info'])
-        
+        # Store campaign data in RAG system. The chronicle is already saved, so a
+        # memory store that is down or slow must not turn this into an error (and a
+        # retry into a duplicate chronicle).
+        memory_id = None
+        try:
+            rag_service = get_rag_service()
+            campaign_data = {
+                'name': data['name'],
+                'description': data['description'],
+                'game_system': data['game_system'],
+                'rules_edition': rules_edition,
+                'settings': data.get('settings', {}),
+                'world_info': data.get('world_info', {}),
+                'created_at': datetime.now().isoformat()
+            }
+
+            with embedding_timeout(QUERY_EMBED_TIMEOUT_SEC):
+                memory_id = rag_service.store_campaign_data(campaign_id, campaign_data)
+
+                # Store initial world data if provided
+                if 'world_info' in data:
+                    rag_service.store_world_data(campaign_id, data['world_info'])
+        except Exception as e:
+            logger.warning(f"Campaign {campaign_id} created without AI memory: {e}")
+
         cursor.close()
         conn.close()
         
@@ -279,7 +321,7 @@ def get_campaigns():
         if for_active:
             cursor.execute(
                 """
-                SELECT c.id, c.name, c.description, c.game_system, c.created_at, c.status,
+                SELECT c.id, c.name, c.description, c.game_system, c.created_by, c.created_at, c.status,
                        c.max_players, c.listing_visibility, c.accepting_players, c.rules_edition,
                        c.creation_settings,
                        cp.active_character_id AS my_playing_character_id,
@@ -302,7 +344,7 @@ def get_campaigns():
             )
         else:
             cursor.execute("""
-                SELECT c.id, c.name, c.description, c.game_system, c.created_at, c.status,
+                SELECT c.id, c.name, c.description, c.game_system, c.created_by, c.created_at, c.status,
                        c.max_players, c.listing_visibility, c.accepting_players, c.rules_edition,
                        c.creation_settings,
                        cp.active_character_id AS my_playing_character_id,
@@ -330,6 +372,7 @@ def get_campaigns():
                 'name': row['name'],
                 'description': row['description'],
                 'game_system': row['game_system'],
+                'created_by': row['created_by'],
                 'created_at': row['created_at'],
                 'status': row['status'],
                 'max_players': row.get('max_players'),
@@ -453,10 +496,17 @@ def join_campaign(campaign_id):
         ensure_campaign_players_active_character_id_column(cursor)
         conn.commit()
 
+        # The row lock makes joins to one chronicle queue up, so two players
+        # cannot both take its last free place.
+        lock_sql = (
+            "FOR UPDATE"
+            if os.getenv("DATABASE_TYPE", "sqlite").lower() == "postgresql"
+            else ""
+        )
         cursor.execute(
-            """
+            f"""
             SELECT id, max_players, listing_visibility, accepting_players, is_active, created_by
-            FROM campaigns WHERE id = %s
+            FROM campaigns WHERE id = %s {lock_sql}
             """,
             (campaign_id,),
         )
@@ -532,12 +582,14 @@ def join_campaign(campaign_id):
 
         max_p = c.get("max_players")
         if max_p is not None and int(max_p) > 0:
+            # The Storyteller and auto-joined admins do not take a player's seat
             cursor.execute(
                 """
                 SELECT COUNT(*) AS n FROM campaign_players
                 WHERE campaign_id = %s AND COALESCE(role, 'player') <> 'admin'
+                  AND user_id <> %s
                 """,
-                (campaign_id,),
+                (campaign_id, c.get("created_by") or 0),
             )
             n = int(cursor.fetchone()["n"])
             if n >= int(max_p):
@@ -563,6 +615,8 @@ def join_campaign(campaign_id):
                 """,
                 (campaign_id, user_id, now),
             )
+        if cursor.rowcount == 1:
+            restore_playing_character(cursor, campaign_id, user_id)
 
         conn.commit()
         cursor.close()
@@ -649,48 +703,26 @@ def get_or_update_campaign(campaign_id):
             'language': row.get('language') if row.get('language') in CHRONICLE_LANGS else None,
         }
 
-        cursor.execute(
-            "SELECT active_character_id FROM users WHERE id = %s",
-            (user_id,),
-        )
-        urow = cursor.fetchone() or {}
-        aid = urow.get("active_character_id")
-        if aid:
-            cursor.execute(
-                """
-                SELECT campaign_id, play_suspended, play_suspension_reason_code,
-                       play_suspension_message
-                FROM characters
-                WHERE id = %s AND user_id = %s
-                """,
-                (aid, user_id),
-            )
-            ch = cursor.fetchone()
-            if (
-                ch
-                and ch.get("campaign_id") is not None
-                and int(ch["campaign_id"]) == int(campaign_id)
-                and bool(ch.get("play_suspended") or False)
-            ):
+        is_staff = is_campaign_storyteller_or_staff(cursor, user_id, campaign_id)
+        if not is_staff:
+            # The same character as posting, dice and the Storyteller AI use
+            held = suspension_for(cursor, effective_playing_character_id(cursor, user_id, campaign_id))
+            conn.commit()  # the lookup may have stored the player's only character
+            if held:
                 cursor.close()
                 conn.close()
-                return (
-                    jsonify(
-                        suspended_json(
-                            ch.get("play_suspension_reason_code") or "custom",
-                            ch.get("play_suspension_message"),
-                        )
-                    ),
-                    403,
-                )
-        
+                return jsonify(held), 403
+
+        # Storyteller and site staff only: the memory is not filtered by room
+        want_context = request.args.get('context') == '1' and is_staff
+
         cursor.close()
         conn.close()
 
         # The RAG context is only fetched on request (?context=1): the app never reads it, and the
         # embeddings call could hold a page load for minutes when the model server is busy. It runs
         # after the DB connection is closed, and a failure just leaves it out.
-        if request.args.get('context') == '1':
+        if want_context:
             try:
                 campaign['context'] = get_rag_service().get_campaign_context(campaign_id)
             except Exception as e:  # noqa: BLE001
@@ -874,6 +906,11 @@ def update_campaign(campaign_id):
         ):
             return jsonify({'error': 'Unauthorized'}), 403
         
+        # Pausing and resuming a chronicle is a site admin action (admin panel); its
+        # Storyteller must not be able to lift an admin's pause.
+        if 'is_active' in data and (not user_row or user_row['role'] != 'admin'):
+            return jsonify({'error': 'Only a site admin can pause or resume a chronicle'}), 403
+
         if 'rules_edition' in data:
             requested = normalize_rules_edition(data.get('rules_edition'), default=None)
             if requested != edition_of(row):
@@ -1039,27 +1076,10 @@ def delete_campaign(campaign_id):
             conn.rollback()
             logger.warning(f"Voice audio cleanup failed (non-critical): {safe_log_value(e)}")
 
-        # CLEAN UP AI MEMORY - Remove all message embeddings for this campaign from ChromaDB
+        # The two best-effort steps below run in savepoints, so an error in one cannot
+        # abort the transaction and fail the delete itself.
         try:
-            rag_service = get_rag_service()
-            
-            if message_count > 0 and hasattr(rag_service, 'client'):
-                try:
-                    collection = rag_service._get_collection('messages')
-                    # Get all message IDs for this campaign
-                    cursor.execute("SELECT id FROM messages WHERE campaign_id = %s", (campaign_id,))
-                    message_ids = [row['id'] for row in cursor.fetchall()]
-                    
-                    if message_ids:
-                        embedding_ids = [f"msg_{msg_id}_{campaign_id}" for msg_id in message_ids]
-                        collection.delete(ids=embedding_ids)
-                        logger.info(f"✅ Purged {len(embedding_ids)} message embeddings from AI memory")
-                except Exception as e:
-                    logger.warning(f"⚠️ ChromaDB cleanup failed (non-critical): {e}")
-        except Exception as e:
-            logger.warning(f"⚠️ ChromaDB cleanup error: {e}")
-        
-        try:
+            cursor.execute("SAVEPOINT campaign_delete_log")
             actor_id = int(user_id)
             creator_id = int(campaign_creator)
             log_moderation_action_cursor(
@@ -1075,25 +1095,49 @@ def delete_campaign(campaign_id):
                 },
             )
         except Exception as e:
+            cursor.execute("ROLLBACK TO SAVEPOINT campaign_delete_log")
             logger.warning("Moderation log insert failed (campaign delete continues): %s", e)
 
         # SQLite's ON DELETE CASCADE will handle related records
         # (locations, characters, messages, dice_rolls, etc.)
-        # Voice clips of the chronicle go with it (rows and files; best effort)
+        # Voice clips of the chronicle go with it (best effort): rows here, files after the commit
+        clip_ids = []
         try:
-            from services.voice_clips import forget_campaign_clips
+            from services import voice_clips
 
-            forget_campaign_clips(cursor, campaign_id)
+            cursor.execute("SAVEPOINT campaign_delete_clips")
+            clip_ids = voice_clips.forget_campaign_clips(cursor, campaign_id)
         except Exception as e:  # noqa: BLE001
+            clip_ids = []
+            cursor.execute("ROLLBACK TO SAVEPOINT campaign_delete_clips")
             logger.warning("Voice clip cleanup failed (campaign delete continues): %s", type(e).__name__)
 
         cursor.execute("DELETE FROM campaigns WHERE id = %s", (campaign_id,))
         conn.commit()
-        
-        logger.info(f"✅ Campaign {safe_log_value(campaign_id)} ({safe_log_value(campaign_name)}) fully deleted:")
+
+        # Only now that the chronicle is really gone: its recordings and its AI memory
+        # (every collection, by campaign id, so lines already missing from SQL go too).
+        if clip_ids:
+            try:
+                left = voice_clips.drop_files(clip_ids)
+                if left:  # speech service away: the daily sweep deletes these files later
+                    voice_clips.keep_for_retry(cursor, [(c, campaign_id) for c in left])
+                    conn.commit()
+            except Exception as e:  # noqa: BLE001
+                conn.rollback()
+                logger.warning("Voice clip files left on disk: %s", type(e).__name__)
+        ai_memory_cleaned = False
+        try:
+            ai_memory_cleaned = bool(get_rag_service().delete_campaign_memory(campaign_id))
+        except Exception as e:
+            logger.warning(f"⚠️ ChromaDB cleanup error: {e}")
+
+        logger.info(f"✅ Campaign {safe_log_value(campaign_id)} ({safe_log_value(campaign_name)}) deleted:")
         logger.info(f"   • SQL data removed (CASCADE)")
-        logger.info(f"   • ChromaDB embeddings purged")
-        logger.info(f"   • AI memory cleaned - no orphaned data")
+        if ai_memory_cleaned:
+            logger.info(f"   • AI memory purged from ChromaDB")
+        else:
+            logger.warning(f"   • AI memory NOT fully purged from ChromaDB")
         
         return jsonify({
             'message': 'Campaign deleted successfully',
@@ -1102,7 +1146,7 @@ def delete_campaign(campaign_id):
                 'campaign_name': campaign_name,
                 'locations_removed': location_count,
                 'messages_removed': message_count,
-                'ai_memory_cleaned': True
+                'ai_memory_cleaned': ai_memory_cleaned
             }
         }), 200
         
@@ -1133,17 +1177,11 @@ def update_world_data(campaign_id):
         conn = get_db()
         cursor = conn.cursor()
         
-        cursor.execute("""
-            SELECT id FROM campaigns
-            WHERE id = %s AND (created_by = %s OR id IN (
-                SELECT campaign_id FROM campaign_players WHERE user_id = %s
-            ))
-        """, (campaign_id, user_id, user_id))
-        
-        if not cursor.fetchone():
+        denied = _memory_access_error(cursor, user_id, campaign_id, write=True)
+        if denied:
             cursor.close()
             conn.close()
-            return jsonify({'error': 'Campaign not found'}), 404
+            return denied
         
         # Store world data in RAG
         rag_service = get_rag_service()
@@ -1175,22 +1213,20 @@ def search_campaign_memory(campaign_id):
         
         if not query:
             return jsonify({'error': 'Query is required'}), 400
+        if memory_type != 'all' and memory_type not in MEMORY_SEARCH_TYPES:
+            return jsonify({'error': 'Unknown memory_type'}), 400
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MEMORY_SEARCH_MAX:
+            return jsonify({'error': f'limit must be an integer from 1 to {MEMORY_SEARCH_MAX}'}), 400
         
         # Verify user has access to campaign
         conn = get_db()
         cursor = conn.cursor()
         
-        cursor.execute("""
-            SELECT id FROM campaigns
-            WHERE id = %s AND (created_by = %s OR id IN (
-                SELECT campaign_id FROM campaign_players WHERE user_id = %s
-            ))
-        """, (campaign_id, user_id, user_id))
-        
-        if not cursor.fetchone():
+        denied = _memory_access_error(cursor, user_id, campaign_id, write=False)
+        if denied:
             cursor.close()
             conn.close()
-            return jsonify({'error': 'Campaign not found'}), 404
+            return denied
         
         # Search using RAG
         rag_service = get_rag_service()
@@ -1234,17 +1270,11 @@ def get_campaign_context(campaign_id):
         conn = get_db()
         cursor = conn.cursor()
         
-        cursor.execute("""
-            SELECT id FROM campaigns
-            WHERE id = %s AND (created_by = %s OR id IN (
-                SELECT campaign_id FROM campaign_players WHERE user_id = %s
-            ))
-        """, (campaign_id, user_id, user_id))
-        
-        if not cursor.fetchone():
+        denied = _memory_access_error(cursor, user_id, campaign_id, write=False)
+        if denied:
             cursor.close()
             conn.close()
-            return jsonify({'error': 'Campaign not found'}), 404
+            return denied
         
         # Get context from RAG (the query embedded once for every search)
         from services.rag_service import embed_query
@@ -1253,8 +1283,8 @@ def get_campaign_context(campaign_id):
         emb = embed_query(query) if query else None
         context = rag_service.get_campaign_context(campaign_id, query, query_embedding=emb)
         
-        # Augment prompt if provided. No rule book text here: any member can call this,
-        # and the rule-book API is admin-only (docs/SECURITY_MODEL.md).
+        # Augment prompt if provided. No rule book text here: the Storyteller can call
+        # this, and the rule-book API is admin-only (docs/SECURITY_MODEL.md).
         if query:
             augmented_prompt = rag_service.augment_prompt(
                 query, campaign_id, user_id, include_rule_books=False, query_embedding=emb
@@ -1289,17 +1319,11 @@ def store_interaction(campaign_id):
         conn = get_db()
         cursor = conn.cursor()
         
-        cursor.execute("""
-            SELECT id FROM campaigns
-            WHERE id = %s AND (created_by = %s OR id IN (
-                SELECT campaign_id FROM campaign_players WHERE user_id = %s
-            ))
-        """, (campaign_id, user_id, user_id))
-        
-        if not cursor.fetchone():
+        denied = _memory_access_error(cursor, user_id, campaign_id, write=True)
+        if denied:
             cursor.close()
             conn.close()
-            return jsonify({'error': 'Campaign not found'}), 404
+            return denied
         
         # Store interaction in RAG
         rag_service = get_rag_service()
@@ -1321,7 +1345,8 @@ def store_interaction(campaign_id):
 @campaigns_bp.route("/<int:campaign_id>/detach", methods=["POST"])
 @jwt_required()
 def detach_from_campaign(campaign_id):
-    """Leave campaign membership. Sets restrict_self_join_new_chronicles on the removed user."""
+    """Leave campaign membership. Sets restrict_self_join_new_chronicles on a user who leaves or
+    whom site staff remove (not when the chronicle's Storyteller removes them)."""
     try:
         actor_id = int(get_jwt_identity())
     except (TypeError, ValueError):
@@ -1380,24 +1405,28 @@ def detach_from_campaign(campaign_id):
         conn.close()
         return jsonify({"error": "Not a member of this campaign"}), 404
 
+    keep_playing_character(cursor, campaign_id, target_user_id)
     cursor.execute(
         """
         DELETE FROM campaign_players WHERE campaign_id = %s AND user_id = %s
         """,
         (campaign_id, target_user_id),
     )
-    cursor.execute(
-        """
-        UPDATE users SET restrict_self_join_new_chronicles = TRUE
-        WHERE id = %s
-        """
-        if os.getenv("DATABASE_TYPE", "sqlite").lower() == "postgresql"
-        else """
-        UPDATE users SET restrict_self_join_new_chronicles = 1
-        WHERE id = %s
-        """,
-        (target_user_id,),
-    )
+    # The flag is site-wide, so only the user's own leave or site staff set it: a plain
+    # chronicle creator could otherwise add any account and remove it again to block it.
+    if target_user_id == actor_id or actor_role in ("admin", "helper"):
+        cursor.execute(
+            """
+            UPDATE users SET restrict_self_join_new_chronicles = TRUE
+            WHERE id = %s
+            """
+            if os.getenv("DATABASE_TYPE", "sqlite").lower() == "postgresql"
+            else """
+            UPDATE users SET restrict_self_join_new_chronicles = 1
+            WHERE id = %s
+            """,
+            (target_user_id,),
+        )
     cursor.execute(
         """
         UPDATE users SET active_character_id = NULL
@@ -1475,6 +1504,12 @@ def put_my_playing_character(campaign_id):
         cursor.close()
         conn.close()
         return jsonify({"error": "Character not in this campaign"}), 404
+
+    held = suspension_for(cursor, character_id)
+    if held:
+        cursor.close()
+        conn.close()
+        return jsonify(held), 403
 
     if current is not None and int(current) != int(character_id):
         cursor.execute(
@@ -1584,6 +1619,17 @@ def put_player_playing_character(campaign_id, target_user_id):
         """,
         (character_id, campaign_id, target_user_id),
     )
+    if character_id is None:
+        # The legacy account-wide field would bring the cleared character back (it is the
+        # fallback in services/playing_character.py).
+        cursor.execute(
+            """
+            UPDATE users SET active_character_id = NULL
+            WHERE id = %s
+              AND active_character_id IN (SELECT id FROM characters WHERE campaign_id = %s)
+            """,
+            (target_user_id, campaign_id),
+        )
     conn.commit()
     cursor.close()
     conn.close()
@@ -1665,6 +1711,8 @@ def post_campaign_add_member(campaign_id):
             """,
             (campaign_id, new_member_id, now),
         )
+    if cursor.rowcount == 1:
+        restore_playing_character(cursor, campaign_id, new_member_id)
     conn.commit()
     cursor.close()
     conn.close()

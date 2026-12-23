@@ -325,9 +325,14 @@ class SmartModelRouter:
             from services.ai_roles import storyteller_timeouts
 
             attempt_timeout, budget = storyteller_timeouts()
+            if context.get('started_at') is not None:
+                # Embedding, searches and the classifier ran inside the same proxy limit.
+                # Never 0: generate_for_role reads that as no limit.
+                budget = max(1.0, round(budget - (time.monotonic() - context['started_at']), 1))
             params['timeout'] = attempt_timeout
         if config.get('timeout'):
             params['timeout'] = config['timeout']
+        started = time.monotonic()
         try:
             messages = self.build_messages(prompt, context)
             if role.startswith('storyteller'):
@@ -349,7 +354,7 @@ class SmartModelRouter:
             }
         text, script_fix = res['text'], None
         if context.get('reply_language') == 'el':
-            text, script_fix = self._fix_greek_script(text, role, res, messages, params, budget)
+            text, script_fix = self._fix_greek_script(text, role, res, messages, params, budget, started)
         out = {
             'response': text,
             'model_used': res['model'],
@@ -368,7 +373,7 @@ class SmartModelRouter:
         return out
 
     @staticmethod
-    def _fix_greek_script(text, role, res, messages, params, budget):
+    def _fix_greek_script(text, role, res, messages, params, budget, started=None):
         """
         Small models writing Greek sometimes drop CJK/Thai/Arabic/Tamil characters into words.
         Retry once on the same model at a lower temperature; if that is still mixed (or fails),
@@ -384,7 +389,10 @@ class SmartModelRouter:
         logger.warning("Greek reply from %s/%s has %d foreign-script characters (%r); retrying once",
                        res['provider'], res['model'], len(bad), ''.join(bad[:12]))
         retry_params = {**params, 'temperature': max(0.1, float(params.get('temperature') or 0.7) - 0.4)}
-        left = (budget or 120) - res['ms'] / 1000.0 - 2
+        # Time used since generation began, failed attempts on other models included (res['ms']
+        # is only the attempt that answered).
+        used = time.monotonic() - started if started is not None else res['ms'] / 1000.0
+        left = (budget or 120) - used - 2
         if left < 5:
             logger.warning("No time left to retry the Greek reply; stripping foreign-script characters")
             return strip_foreign_script(text), 'stripped'

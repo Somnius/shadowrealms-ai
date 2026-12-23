@@ -3,6 +3,7 @@ import { GothicBox } from '../../GothicDecorations';
 import { V5_SECTION_IDS } from '../../../characterSheet/v5/constants';
 import { useV5Catalog } from '../../../rules/v5Catalog';
 import { buildGhoulPayload, isV5Domitor, validateGhoulSheet } from '../../../characterSheet/v5/ghoul';
+import { canOverrideCreation, customRowProblem, hasCustomRow } from '../../../characterSheet/v5/creationSettings';
 import { serverProblemErrors, translateSheetErrors } from '../../../characterSheet/i18nErrors';
 import { t } from '../../../i18n';
 import { Term } from '../../../i18n/glossary';
@@ -36,14 +37,22 @@ const SECTION_ORDER = [
  * chronicle of its own. Pure rules: characterSheet/v5/ghoul.js; state: useGhoulForgeState.js; one
  * component per step. `characters`: the user's characters (GET /api/characters/, own rows);
  * `domitorId`: the vampire it starts from (?ghoul_of=); `chronicles`: for the domitor's creation
- * settings (allowed books, Flaw cap).
+ * settings (allowed books, Flaw cap). `user`: the viewer; the Storyteller of the domitor's chronicle
+ * and staff (an admin when it has none) may keep a row outside the catalog, with a reason sent as
+ * creation_override.
  */
-export default function GhoulForge({ token, characters, chronicles, domitorId, onDone, onCancel, showError, showSuccess }) {
+export default function GhoulForge({ token, characters, chronicles, domitorId, user, onDone, onCancel, showError, showSuccess }) {
   useV5Catalog(token);
   const domitors = (characters || []).filter(isV5Domitor);
   const [submitting, setSubmitting] = useState(false);
   const f = useGhoulForgeState(chronicles, domitors, domitorId);
   const { derived, fieldErrors } = f;
+  const [overrideReason, setOverrideReason] = useState('');
+  const domitorChronicle = f.domitor?.campaign_id != null ? (chronicles || []).find((c) => String(c.id) === String(f.domitor.campaign_id)) : null;
+  // a domitor in a chronicle this page doesn't know: only staff can be told apart
+  const canOverride = f.domitor?.campaign_id != null && !domitorChronicle
+    ? Boolean(user) && ['admin', 'helper'].includes(user.role)
+    : canOverrideCreation(user, domitorChronicle);
 
   if (!domitors.length) {
     return (
@@ -65,6 +74,12 @@ export default function GhoulForge({ token, characters, chronicles, domitorId, o
 
   const handleSubmit = async () => {
     const err = translateSheetErrors(validateGhoulSheet(f.sheet, f.domitor, f.settings));
+    const customRow = customRowProblem(f.sheet, canOverride, overrideReason);
+    if (customRow && !err[S.advantages]) {
+      err[S.advantages] = customRow === 'player'
+        ? t('wizard:v5.customRowPlayer', "A row outside the catalog: only the chronicle's Storyteller can create a sheet with it.")
+        : t('wizard:v5.overrideReasonRequired', 'Give the reason for the row outside the catalog (Storyteller override).');
+    }
     f.setFieldErrors(err);
     const first = SECTION_ORDER.find(([id]) => err[id]);
     if (first) {
@@ -86,6 +101,7 @@ export default function GhoulForge({ token, characters, chronicles, domitorId, o
           background: f.background.trim(),
           sheet_locked: true,
           is_active: true,
+          ...(hasCustomRow(f.sheet) ? { creation_override: { reason: overrideReason.trim() } } : {}),
         }),
       });
       const body = await res.json().catch(() => ({}));
@@ -112,7 +128,7 @@ export default function GhoulForge({ token, characters, chronicles, domitorId, o
   };
 
   return (
-    <ForgeProvider value={f}>
+    <ForgeProvider value={{ ...f, canOverride, overrideReason, setOverrideReason }}>
       <div style={{ maxWidth: '1040px', margin: '0 auto', padding: '20px 16px 60px' }}>
         <GothicBox theme="vampire">
           <div style={{ padding: '8px 8px 0' }}>

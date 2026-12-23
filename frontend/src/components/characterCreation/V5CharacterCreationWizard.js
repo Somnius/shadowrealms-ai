@@ -3,7 +3,7 @@ import { GothicBox } from '../GothicDecorations';
 import { THIN_BLOOD, V5_SECTION_IDS } from '../../characterSheet/v5/constants';
 import { useV5Catalog } from '../../rules/v5Catalog';
 import { buildV5Payload, validateV5Sheet } from '../../characterSheet/v5/validation';
-import { settingsForCampaign } from '../../characterSheet/v5/creationSettings';
+import { canOverrideCreation, customRowProblem, hasCustomRow, settingsForCampaign } from '../../characterSheet/v5/creationSettings';
 import { serverProblemErrors, translateSheetErrors } from '../../characterSheet/i18nErrors';
 import { t } from '../../i18n';
 import { Term } from '../../i18n/glossary';
@@ -69,11 +69,14 @@ const SECTION_ORDER = [
  * the state in v5/useV5ForgeState.js, one component per step in v5/. Reached through
  * V5ForgeEntry.jsx (Guided or full forge): `initial` is the guide's prefill, `guided` its
  * {clan, predator} for the banner, `autoFocus` puts the focus on the title when the forge opens.
+ * `user`: the viewer; the chronicle's Storyteller and staff may keep a row outside the catalog, with
+ * a reason sent as creation_override.
  */
 export default function V5CharacterCreationWizard({
   token,
   campaigns,
   campaignId,
+  user,
   onCampaignChange,
   onDone,
   onCancel,
@@ -87,6 +90,9 @@ export default function V5CharacterCreationWizard({
   const settings = settingsForCampaign(campaigns, campaignId);
   const f = useV5ForgeState(settings, initial);
   const [submitting, setSubmitting] = useState(false);
+  const [overrideReason, setOverrideReason] = useState('');
+  const campaign = (campaigns || []).find((c) => String(c.id) === String(campaignId));
+  const canOverride = Boolean(campaign) && canOverrideCreation(user, campaign);
   const { sheet, derived, fieldErrors } = f;
   const titleRef = useRef(null);
   useEffect(() => {
@@ -96,6 +102,12 @@ export default function V5CharacterCreationWizard({
   const handleSubmit = async () => {
     const err = translateSheetErrors(validateV5Sheet(sheet, undefined, settings));
     if (!campaignId) err[V5_SECTION_IDS.identity] = t('wizard:error.chronicle', 'Choose a chronicle.');
+    const customRow = customRowProblem(sheet, canOverride, overrideReason);
+    if (customRow && !err[V5_SECTION_IDS.advantages]) {
+      err[V5_SECTION_IDS.advantages] = customRow === 'player'
+        ? t('wizard:v5.customRowPlayer', "A row outside the catalog: only the chronicle's Storyteller can create a sheet with it.")
+        : t('wizard:v5.overrideReasonRequired', 'Give the reason for the row outside the catalog (Storyteller override).');
+    }
     f.setFieldErrors(err);
     const first = SECTION_ORDER.find(([id]) => err[id]);
     if (first) {
@@ -118,6 +130,7 @@ export default function V5CharacterCreationWizard({
           gender: f.gender || null,
           sheet_locked: true,
           is_active: true,
+          ...(hasCustomRow(sheet) ? { creation_override: { reason: overrideReason.trim() } } : {}),
         }),
       });
       const body = await res.json().catch(() => ({}));
@@ -144,7 +157,7 @@ export default function V5CharacterCreationWizard({
   };
 
   return (
-    <ForgeProvider value={f}>
+    <ForgeProvider value={{ ...f, canOverride, overrideReason, setOverrideReason }}>
       <div style={{ maxWidth: '1040px', margin: '0 auto', padding: '20px 16px 60px' }}>
         <GothicBox theme="vampire">
           <div style={{ padding: '8px 8px 0' }}>

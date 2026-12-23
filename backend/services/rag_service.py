@@ -7,6 +7,8 @@ Comprehensive memory system for campaign continuity and context awareness
 import os
 import json
 import logging
+import queue
+import threading
 import time
 import uuid
 from typing import Dict, Any, List, Optional
@@ -14,6 +16,7 @@ from datetime import datetime
 import chromadb
 import requests
 
+from services.embedding_service import embedding_timeout
 from services.log_safety import safe_log_value
 
 logger = logging.getLogger(__name__)
@@ -31,6 +34,11 @@ def rule_book_budget_tokens() -> int:
         return DEFAULT_RULE_BOOK_BUDGET_TOKENS
 
 
+# A query is embedded while a player waits for the reply (behind a 90 s proxy limit), so a busy
+# embedder costs the retrieved context, not the reply. Imports and re-embeds keep the long timeout.
+QUERY_EMBED_TIMEOUT_SEC = 5
+
+
 def embed_query(text: str) -> Optional[List[float]]:
     """
     The message's embedding with the app's embedder, or None when it is unavailable.
@@ -42,7 +50,8 @@ def embed_query(text: str) -> Optional[List[float]]:
     try:
         # Chroma's embedding-function wrapper hands back numpy float32 arrays, which
         # query_embeddings refuses: plain floats.
-        return [float(x) for x in embedding_function()([str(text or '')])[0]]
+        with embedding_timeout(QUERY_EMBED_TIMEOUT_SEC):
+            return [float(x) for x in embedding_function()([str(text or '')])[0]]
     except Exception as e:  # noqa: BLE001 - retrieval must never break a reply
         logger.warning(f"Could not embed the query: {e}")
         return None
@@ -54,23 +63,52 @@ def _query_args(query: str, query_embedding: Optional[List[float]]) -> Dict[str,
     return {'query_texts': [query]}
 
 
+CHROMA_TIMEOUT_S = 20
+
+
 def connect_chroma(config: Dict[str, Any]):
     """ChromaDB HTTP client from config/env (CHROMADB_HOST / CHROMADB_PORT)."""
     host = config.get('CHROMADB_HOST') or os.environ.get('CHROMADB_HOST') or 'localhost'
     port = int(config.get('CHROMADB_PORT') or os.environ.get('CHROMADB_PORT') or 8000)
-    return chromadb.HttpClient(host=host, port=port)
+    client = chromadb.HttpClient(host=host, port=port)
+    # The library sets no timeout, so a hung ChromaDB would hold a request until the proxy gives up.
+    session = getattr(getattr(client, '_server', None), '_session', None)
+    if session is not None:
+        session.timeout = CHROMA_TIMEOUT_S
+    return client
 
 
 class RAGService:
     """Retrieval-Augmented Generation service for campaign memory"""
     
-    def __init__(self, config: Dict[str, Any]):
+    # The Chroma client holds a keep-alive connection. A forked gunicorn worker must not use
+    # the one opened before the fork (two processes on one socket read each other's answers),
+    # so `client` reconnects when the process id changed.
+    _client = None
+    _client_pid = None
+    _client_lock = threading.Lock()
+
+    @property
+    def client(self):
+        if self._client is not None and self._client_pid != os.getpid():
+            with self._client_lock:
+                if self._client_pid != os.getpid():
+                    self.client = connect_chroma(self.config)
+        return self._client
+
+    @client.setter
+    def client(self, value):
+        self._client = value
+        self._client_pid = os.getpid()
+
+    def __init__(self, config: Dict[str, Any], retries: int = 10):
+        """retries: connection attempts, 2 s apart (startup waits for Chroma; a request must not)."""
         self.config = config
         self.chroma_host = config.get('CHROMADB_HOST', 'localhost')
         self.chroma_port = config.get('CHROMADB_PORT', 8000)
         
         # Initialize ChromaDB client with retry logic
-        max_retries = 10
+        max_retries = max(1, int(retries))
         retry_delay = 2
         last_error = None
         
@@ -171,11 +209,12 @@ class RAGService:
             collection = self._get_collection(memory_type)
             
             # Query with campaign filter
-            results = collection.query(
-                **_query_args(query, query_embedding),
-                n_results=limit,
-                where={"campaign_id": campaign_id}
-            )
+            with embedding_timeout(QUERY_EMBED_TIMEOUT_SEC):
+                results = collection.query(
+                    **_query_args(query, query_embedding),
+                    n_results=limit,
+                    where={"campaign_id": campaign_id}
+                )
             
             memories = []
             if results['documents'] and results['documents'][0]:
@@ -267,6 +306,28 @@ class RAGService:
         except Exception as e:
             logger.warning(f"Could not delete message embeddings: {e}")
 
+    def delete_campaign_memory(self, campaign_id: int) -> bool:
+        """Drop everything stored for a deleted chronicle: every memory collection and the
+        books attached to it. True only when every collection was cleaned."""
+        from services.rules_edition import CHRONICLE_BOOKS_COLLECTION
+
+        where = {"campaign_id": int(campaign_id)}
+        clean = True
+        for memory_type in self.collections:
+            try:
+                self._get_collection(memory_type).delete(where=where)
+            except Exception as e:
+                clean = False
+                logger.warning(f"Could not delete {memory_type} memory of campaign {int(campaign_id)}: {e}")
+        books = self._rule_book_collection(CHRONICLE_BOOKS_COLLECTION)
+        if books is not None:  # None: no book was ever attached to a chronicle
+            try:
+                books.delete(where=where)
+            except Exception as e:
+                clean = False
+                logger.warning(f"Could not delete the attached books of campaign {int(campaign_id)}: {e}")
+        return clean
+
     def retrieve_relevant_messages(self, query: str, campaign_id: int, location_id: int = None, 
                                      limit: int = 5, min_relevance: float = 0.7,
                                      query_embedding: Optional[List[float]] = None) -> List[Dict[str, Any]]:
@@ -285,11 +346,12 @@ class RAGService:
                 where_clause = {"$and": [{"campaign_id": campaign_id}, {"location_id": location_id}]}
             
             # Query for relevant messages
-            results = collection.query(
-                **_query_args(query, query_embedding),
-                n_results=limit * 2,  # Get extra results to filter by relevance
-                where=where_clause
-            )
+            with embedding_timeout(QUERY_EMBED_TIMEOUT_SEC):
+                results = collection.query(
+                    **_query_args(query, query_embedding),
+                    n_results=limit * 2,  # Get extra results to filter by relevance
+                    where=where_clause
+                )
             
             relevant_messages = []
             if results['documents'] and results['documents'][0]:
@@ -594,18 +656,135 @@ class RAGService:
         
         return status
 
-def create_rag_service(config: Dict[str, Any]) -> RAGService:
+def create_rag_service(config: Dict[str, Any], retries: int = 10) -> RAGService:
     """Create and initialize RAG service"""
-    return RAGService(config)
+    return RAGService(config, retries=retries)
 
 
 _shared_rag_service: Optional[RAGService] = None
+_shared_rag_lock = threading.Lock()
+_shared_rag_failed_at: Optional[float] = None
+# After a failed connection, requests don't try Chroma again for this long.
+RAG_RETRY_AFTER_SEC = 20
 
 
-def get_rag_service() -> RAGService:
-    """Shared RAG service built from the Flask app config (message memory, location cleanup)."""
-    global _shared_rag_service
+def get_rag_service(config: Optional[Dict[str, Any]] = None) -> RAGService:
+    """
+    Shared RAG service built from the Flask app config (message memory, location cleanup).
+
+    Built inside a request, so one connection attempt and no waiting; while Chroma is down
+    it raises at once for RAG_RETRY_AFTER_SEC instead of making every request try again.
+    config: for code outside an app context.
+    """
+    global _shared_rag_service, _shared_rag_failed_at
     if _shared_rag_service is None:
-        from flask import current_app
-        _shared_rag_service = create_rag_service(current_app.config)
+        if config is None:
+            from flask import current_app
+            config = current_app.config
+        with _shared_rag_lock:
+            if _shared_rag_service is None:
+                if (_shared_rag_failed_at is not None
+                        and time.monotonic() - _shared_rag_failed_at < RAG_RETRY_AFTER_SEC):
+                    raise RuntimeError("ChromaDB was unreachable a moment ago; not trying again yet")
+                try:
+                    _shared_rag_service = create_rag_service(config, retries=1)
+                except Exception:
+                    _shared_rag_failed_at = time.monotonic()
+                    raise
+                _shared_rag_failed_at = None
     return _shared_rag_service
+
+
+# Chat lines that never go into the message memory: hidden rolls (the Storyteller's reply is
+# public) and /ai command lines with their output.
+_UNEMBEDDED_KINDS = ('slash_user', 'slash_assistant')
+MESSAGE_EMBED_QUEUE_MAX = 500
+_embed_queue: Optional["queue.Queue"] = None
+_embed_queue_pid: Optional[int] = None
+_embed_queue_lock = threading.Lock()
+
+
+def _message_exists(message_id: int) -> bool:
+    from database import get_db
+
+    conn = get_db()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(f"SELECT 1 FROM messages WHERE id = {int(message_id)}")
+        return cursor.fetchone() is not None
+    finally:
+        conn.close()
+
+
+def _embed_if_still_there(rag: RAGService, fields: Dict[str, Any]) -> None:
+    """The line can be deleted while it waits here or while it is being embedded. The deletes
+    clean the memory after their commit, so a row still there after storing is theirs to clean."""
+    message_id = fields['message_id']
+    if not _message_exists(message_id):
+        return
+    keep = False
+    try:
+        rag.store_message_embedding(**fields)
+        keep = _message_exists(message_id)
+    finally:
+        if not keep:
+            rag.delete_message_embeddings([message_id], fields['campaign_id'])
+
+
+def _message_embed_loop(q: "queue.Queue") -> None:
+    while True:
+        config, fields = q.get()
+        try:
+            _embed_if_still_there(get_rag_service(config), fields)
+        except Exception as e:  # noqa: BLE001 - best effort, like the callers before it
+            logger.warning("Failed to embed message %s: %s", fields.get('message_id'), safe_log_value(e))
+        finally:
+            q.task_done()
+
+
+def _message_embed_queue() -> "queue.Queue":
+    global _embed_queue, _embed_queue_pid
+    with _embed_queue_lock:
+        if _embed_queue is None or _embed_queue_pid != os.getpid():  # threads don't survive a fork
+            _embed_queue = queue.Queue(maxsize=MESSAGE_EMBED_QUEUE_MAX)
+            _embed_queue_pid = os.getpid()
+            threading.Thread(target=_message_embed_loop, args=(_embed_queue,),
+                             name="message-embed", daemon=True).start()
+        return _embed_queue
+
+
+def queue_message_embedding(message_id: int, campaign_id: int, location_id: int, user_id: int,
+                            content: str, role: str, character_name: Optional[str] = None,
+                            kind: Optional[str] = None) -> bool:
+    """
+    Put a saved chat line into the message memory without making the request wait: a busy
+    embedder can take minutes, and the line is already committed. One background thread per
+    process works through the queue. False when the line is not embedded (its kind, or a full queue).
+    """
+    from flask import current_app
+    from services.message_actions import is_hidden_kind
+
+    k = str(kind or '').strip().lower()
+    if is_hidden_kind(k) or k in _UNEMBEDDED_KINDS:
+        return False
+    fields = {
+        'message_id': message_id, 'campaign_id': campaign_id, 'location_id': location_id,
+        'user_id': user_id, 'content': content, 'role': role, 'character_name': character_name,
+    }
+    try:
+        _message_embed_queue().put_nowait((current_app.config, fields))
+    except queue.Full:
+        logger.warning("Message embedding queue is full; message %s is not embedded", message_id)
+        return False
+    return True
+
+
+def wait_for_message_embeddings(timeout: float = 10.0) -> bool:
+    """True once every queued line was handled (tests, maintenance scripts)."""
+    q = _embed_queue
+    deadline = time.monotonic() + timeout
+    while q is not None and q.unfinished_tasks:
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.02)
+    return True

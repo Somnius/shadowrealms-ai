@@ -175,3 +175,27 @@ test('a server code lands on its section, in Greek', async () => {
   const section = document.getElementById(V5_SECTION_IDS.advantages);
   expect(within(section).getByText('Το Herd δεν επιτρέπεται σε ghouls: το Herd ανήκει στους Kindred (Players Guide σελ. 141).')).toBeInTheDocument();
 });
+
+test("a custom row needs the override reason and goes out with it", async () => {
+  global.fetch = jest.fn(async () => respond(201, { character_id: 30, sheet_kind: 'ghoul' }));
+  const { done, errors } = renderForge({ user: { id: 1, role: 'admin' } });
+  fillGifted();
+  fireEvent.click(screen.getByRole('button', { name: '+ Add Flaw' }));
+  pick(screen.getByLabelText('Flaw 2'), 'custom');
+  pick(screen.getByLabelText('Flaw 2 name'), 'Hunted');
+  pick(screen.getByLabelText('Hunted dots'), '1');
+  fireEvent.click(screen.getByRole('button', { name: 'Create the ghoul' }));
+  expect(errors).toEqual(['Give the reason for the row outside the catalog (Storyteller override).']);
+  expect(global.fetch.mock.calls.some(([u]) => String(u) === '/api/characters/')).toBe(false);
+  pick(screen.getByLabelText(/^Storyteller override/), ' agreed at the table ');
+  fireEvent.click(screen.getByRole('button', { name: 'Create the ghoul' }));
+  await waitFor(() => expect(done).toHaveBeenCalled());
+  const [, init] = global.fetch.mock.calls.find(([u]) => String(u) === '/api/characters/');
+  expect(JSON.parse(init.body).creation_override).toEqual({ reason: 'agreed at the table' });
+});
+
+test('a player is not offered the custom row', () => {
+  renderForge({ user: { id: 3, role: 'player' } });
+  fireEvent.click(screen.getByRole('button', { name: '+ Add Flaw' }));
+  expect(within(screen.getByLabelText('Flaw 1')).queryByRole('option', { name: /^Custom/ })).toBeNull();
+});

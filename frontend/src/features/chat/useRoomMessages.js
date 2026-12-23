@@ -52,6 +52,15 @@ export function mergeRefresh(prev, fresh, limit = INITIAL_LIMIT) {
   return [...older, ...sorted, ...temps];
 }
 
+/**
+ * The rows that belong to the room `roomKey` ("campaign:location"). A send, roll or delete that
+ * began in another room can finish after a switch: its rows must not land in the open one.
+ */
+export function rowsOfRoom(rows, roomKey) {
+  const open = String(roomKey).split(':')[1];
+  return (rows || []).filter((m) => m && (m.location_id == null || String(m.location_id) === open));
+}
+
 export function lastServerId(messages) {
   let max = 0;
   for (const m of messages) if (m.id != null && !m.temp && m.id > max) max = m.id;
@@ -77,7 +86,9 @@ export function useRoomMessages({ api, campaignId, locationId, characterId, user
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
   const roomRef = useRef(`${campaignId}:${locationId}`);
-  const inflight = useRef(false);
+  const statusRef = useRef(status);
+  statusRef.current = status;
+  const inflight = useRef(null); // room key of the running fetchSince
   const again = useRef(false);
   const lastMarked = useRef(0);
 
@@ -86,6 +97,8 @@ export function useRoomMessages({ api, campaignId, locationId, characterId, user
   const load = useCallback(async () => {
     const key = `${campaignId}:${locationId}`;
     roomRef.current = key;
+    const had = new Set(messagesRef.current.map((m) => m.id));
+    statusRef.current = 'loading';
     setStatus('loading');
     setClosedInfo(null);
     setFirstUnreadId(null);
@@ -121,13 +134,16 @@ export function useRoomMessages({ api, campaignId, locationId, characterId, user
     // Only show the divider if there's something after it in what we loaded
     if (firstUnread && !list.some((m) => m.id >= firstUnread)) firstUnread = null;
     setFirstUnreadId(firstUnread);
-    setMessages(list);
+    // Rows that arrived while this was loading (newer than the snapshot, or still being sent) stay.
+    const newest = lastServerId(list);
+    setMessages((prev) => mergeMessages(prev.filter((m) => m.id == null || (m.id > newest && !had.has(m.id))), list));
     // A full first page may have more before it (the server filters hidden rolls before LIMIT).
     setHasMore(list.length >= INITIAL_LIMIT);
     setStatus('ready');
   }, [api, roomPath, campaignId, locationId, characterId, userId]);
 
   useEffect(() => {
+    messagesRef.current = [];
     setMessages([]);
     if (enabled && locationId) load();
     else setStatus('loading');
@@ -140,15 +156,22 @@ export function useRoomMessages({ api, campaignId, locationId, characterId, user
    */
   const fetchSince = useCallback(async () => {
     if (!enabled) return;
-    if (inflight.current) {
+    // The first load failed (server restarting): load the room again instead of adding to nothing.
+    if (statusRef.current === 'error') {
+      load();
+      return;
+    }
+    const key = roomRef.current;
+    if (inflight.current === key) {
       again.current = true;
       return;
     }
-    inflight.current = true;
+    // A fetch still running for the room that was left doesn't hold this one back.
+    inflight.current = key;
+    again.current = false;
     try {
       do {
         again.current = false;
-        const key = roomRef.current;
         const since = lastServerId(messagesRef.current);
         const r = await api(since > 0 ? `${roomPath}?since_id=${since}&limit=200` : `${roomPath}?recent=1&limit=${INITIAL_LIMIT}`);
         if (roomRef.current !== key) break;
@@ -160,10 +183,12 @@ export function useRoomMessages({ api, campaignId, locationId, characterId, user
         }
       } while (again.current);
     } finally {
-      inflight.current = false;
-      again.current = false;
+      if (inflight.current === key) {
+        inflight.current = null;
+        again.current = false;
+      }
     }
-  }, [api, roomPath, enabled]);
+  }, [api, roomPath, enabled, load]);
 
   /** Full reload without resetting the divider (deletes / /ai clean). */
   const refresh = useCallback(async () => {
@@ -217,20 +242,25 @@ export function useRoomMessages({ api, campaignId, locationId, characterId, user
   /** The delete settled: ids stop being filtered (rollback passes the rows to restore). */
   const settleRemoval = useCallback((ids, restore) => {
     (ids || []).forEach((id) => removing.current.delete(Number(id)));
-    if (restore && restore.length) {
-      messagesRef.current = mergeMessages(messagesRef.current, restore);
-      setMessages((prev) => mergeMessages(prev, restore));
+    const back = rowsOfRoom(restore, roomRef.current);
+    if (back.length) {
+      messagesRef.current = mergeMessages(messagesRef.current, back);
+      setMessages((prev) => mergeMessages(prev, back));
     }
   }, []);
 
-  const addOptimistic = useCallback((msg) => setMessages((prev) => [...prev, msg]), []);
+  const addOptimistic = useCallback((msg) => setMessages((prev) => [...prev, ...rowsOfRoom([msg], roomRef.current)]), []);
   const resolveOptimistic = useCallback((clientId, saved) => {
+    const rows = saved ? rowsOfRoom([saved], roomRef.current) : [];
     setMessages((prev) => {
       const rest = prev.filter((m) => m.client_id !== clientId);
-      return saved ? mergeMessages(rest, [saved]) : rest;
+      return rows.length ? mergeMessages(rest, rows) : rest;
     });
   }, []);
-  const appendMessages = useCallback((list) => setMessages((prev) => mergeMessages(prev, list)), []);
+  const appendMessages = useCallback((list) => {
+    const rows = rowsOfRoom(list, roomRef.current);
+    if (rows.length) setMessages((prev) => mergeMessages(prev, rows));
+  }, []);
 
   /** Persist "read up to the newest message". Returns true when something was written. */
   const markRead = useCallback(async () => {

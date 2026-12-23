@@ -141,3 +141,17 @@ test('classic roll dialog opens pre-filled with difficulty and specialty', () =>
   expect(document.getElementById('roll-classic-difficulty')).toHaveValue('7');
   expect(screen.getByLabelText(/Specialty/)).toBeChecked();
 });
+
+test('V5 Willpower and Humanity requests open with no Hunger dice, whatever the sheet says', async () => {
+  const [wp] = parseRollRequests('Hold on. [[roll: Willpower | 4 dice | 0 hunger | difficulty 3]]');
+  expect(rollPrefill(wp)).toMatchObject({ hunger: 0, noHunger: true });
+  expect(rollPrefill(parseRollRequests('[[roll: Resolve + Humanity | 5 dice | 0 hunger | difficulty 2]]')[0]).noHunger).toBe(true);
+  // 0 hunger alone is no sign: the sheet may have been at 0 when the request was made
+  expect(rollPrefill(parseRollRequests('[[roll: Wits + Awareness | 5 dice | 0 hunger | difficulty 2]]')[0]).noHunger).toBeUndefined();
+  const dice = renderDialog({ edition: 'v5', prefill: rollPrefill(wp), character: { id: 7, name: 'Eleni', wod_meta: { hunger: 4 } } });
+  expect(document.getElementById('roll-v5-hunger')).toHaveValue('0');
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: /Roll & post/ }));
+  });
+  expect(dice.roll).toHaveBeenCalledWith(expect.objectContaining({ pool: '4', hunger: 0, noHunger: true }));
+});

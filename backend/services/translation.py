@@ -27,6 +27,8 @@ logger = logging.getLogger(__name__)
 LANGS = ("en", "el")
 NAMES = {"en": "English", "el": "Greek"}
 MAX_CHARS = 2000
+PIECE_CHARS = 700  # a long message goes to the model in pieces this size, so the answer fits its token cap
+LONG_MAX_CHARS = 16000  # a message longer than this is not translated at all (never cut silently)
 MEMBERS_TTL_SEC = 60.0
 
 _GLOSSARY_PATH = os.path.join(os.path.dirname(__file__), "translation_glossary.txt")
@@ -129,9 +131,12 @@ def find_names(text: str, known: Iterable[str] = ()) -> List[str]:
     sentence-initial common words (a sentence-initial word counts when it is capitalised
     elsewhere too, or follows a Greek article)."""
     names: List[str] = []
+    inside: List[Tuple[int, int]] = []  # where the known names stand
     for k in sorted({str(k).strip() for k in known if k and str(k).strip()}, key=len, reverse=True):
-        if len(k) > 1 and re.search(r"(?<!\w)" + re.escape(k) + r"(?!\w)", text):
+        found = [m.span() for m in re.finditer(r"(?<!\w)" + re.escape(k) + r"(?!\w)", text)] if len(k) > 1 else []
+        if found:
             names.append(k)
+            inside.extend(found)
     skip = _not_name_terms()
     words = list(_WORD.finditer(text))
     caps_mid = {m.group(0) for i, m in enumerate(words)
@@ -140,7 +145,8 @@ def find_names(text: str, known: Iterable[str] = ()) -> List[str]:
         w = m.group(0)
         if not w[0].isupper() or w.isupper() and len(w) > 1 or w.lower() in _COMMON or w.lower() in skip:
             continue
-        if any(w in n for n in names):
+        # part of a longer name only where that name stands: "Jo Smith enters. I look at Jo."
+        if w in names or any(a <= m.start() and m.end() <= b for a, b in inside):
             continue
         initial = bool(_SENT_END.search(text[:m.start()] or "\n"))
         after_article = i > 0 and words[i - 1].group(0).lower() in _EL_ARTICLES
@@ -164,10 +170,14 @@ def protect(text: str, names: Iterable[str]) -> Tuple[str, List[str]]:
     """(text with each name as ⟦n⟧, the names numbered in reading order)."""
     pats = {n: re.compile(r"(?<!\w)" + re.escape(n) + r"(?!\w)") for n in set(names) if n}
     first = {}
+    taken: List[Tuple[int, int]] = []
     for n in sorted(pats, key=len, reverse=True):  # "Lady Ash" before "Ash"
-        m = pats[n].search(text)
-        if m and not any(a <= m.start() < b for a, b in first.values()):
-            first[n] = (m.start(), m.end())
+        # a use inside a longer name belongs to that name; a later use on its own still counts
+        own = [(m.start(), m.end()) for m in pats[n].finditer(text)
+               if not any(a <= m.start() < b for a, b in taken)]
+        if own:
+            first[n] = own[0]
+            taken.extend(own)
     table = sorted(first, key=lambda n: first[n][0])
     for n in sorted(table, key=len, reverse=True):
         text = pats[n].sub(PH.format(table.index(n) + 1), text)
@@ -289,9 +299,11 @@ def translate(text: str, src: str, dst: str, generate: Optional[Callable] = None
     `before_retry` runs before the second try (a job checks Cancel there)."""
     if src not in LANGS or dst not in LANGS or src == dst:
         raise ValueError("bad language pair")
-    text = str(text or "").strip()[:MAX_CHARS]
+    text = str(text or "").strip()
     if not text:
         raise ValueError("empty text")
+    if len(text) > MAX_CHARS:  # never cut silently; whole messages go through translate_long
+        raise ValueError("text too long")
     if generate is None:
         from services.ai_roles import generate_for_role
 
@@ -317,6 +329,62 @@ def translate(text: str, src: str, dst: str, generate: Optional[Callable] = None
     return out, str(res.get("model") or "")
 
 
+def split_pieces(text: str, limit: int = PIECE_CHARS) -> List[Tuple[str, str]]:
+    """[(piece, what follows it)]: whole paragraphs together up to `limit` characters, a longer
+    paragraph cut after sentence ends (then at spaces). The line breaks between pieces are kept."""
+    units: List[Tuple[str, str]] = []
+    bits = re.split(r"(\n\s*)", str(text or "").strip())
+    for i in range(0, len(bits), 2):
+        para, sep = bits[i], bits[i + 1] if i + 1 < len(bits) else ""
+        if len(para) <= limit:
+            units.append((para, sep))
+            continue
+        cur = ""
+        sents: List[str] = []
+        for sent in re.split(r"(?<=[.!?;\u037e·…])\s+", para):
+            while len(sent) > limit:
+                cut = sent.rfind(" ", 0, limit)
+                cut = cut if cut > 0 else limit
+                if cur:
+                    sents.append(cur)
+                    cur = ""
+                sents.append(sent[:cut].strip())
+                sent = sent[cut:].strip()
+            if cur and len(cur) + 1 + len(sent) > limit:
+                sents.append(cur)
+                cur = sent
+            else:
+                cur = f"{cur} {sent}".strip()
+        if cur:
+            sents.append(cur)
+        units += [(s, " ") for s in sents[:-1]] + [(sents[-1], sep)]
+    out: List[Tuple[str, str]] = []
+    for piece, sep in units:
+        if out and out[-1][0].strip() and len(out[-1][0]) + len(out[-1][1]) + len(piece) <= limit:
+            out[-1] = (out[-1][0] + out[-1][1] + piece, sep)
+        else:
+            out.append((piece, sep))
+    return out
+
+
+def translate_long(text: str, src: str, dst: str, generate: Optional[Callable] = None,
+                   names: Iterable[str] = (), timeout: int = 30) -> Tuple[str, str]:
+    """translate() for a whole message of any length: piece by piece, joined as the original was.
+    Raises when any piece fails or the text is over LONG_MAX_CHARS, so half a message is never kept."""
+    text = str(text or "").strip()
+    if len(text) <= PIECE_CHARS:
+        return translate(text, src, dst, generate, names, timeout)
+    if len(text) > LONG_MAX_CHARS:
+        raise ValueError("text too long")
+    names = list(names)
+    out, model = [], ""
+    for piece, sep in split_pieces(text):
+        if piece.strip():
+            piece, model = translate(piece, src, dst, generate, names, timeout)
+        out.append(piece + sep)
+    return "".join(out).strip(), model
+
+
 def chronicle_names(cursor, campaign_id: Any) -> List[str]:
     """Character, NPC and location names of a chronicle (for name protection)."""
     out: List[str] = []
@@ -329,7 +397,9 @@ def chronicle_names(cursor, campaign_id: Any) -> List[str]:
                 n = r.get("name") if isinstance(r, dict) else r[0]
                 if n:
                     out.append(str(n))
-                    out.extend(p for p in str(n).split() if len(p) > 2 and p[0].isupper())
+                    # two letters only for people ("Jo"): a room's "No" or "At" is an everyday word
+                    out.extend(p for p in str(n).split() if p[0].isupper() and (
+                        len(p) > 2 or len(p) == 2 and table != "locations" and p.lower() not in _COMMON))
         except Exception:  # noqa: BLE001 - names are a help, never a failure
             try:
                 cursor.connection.rollback()
@@ -464,7 +534,7 @@ def run_job(message_id: int, langs: Optional[List[str]] = None, *, get_db=None, 
         for dst in todo:
             try:
                 # roll tags stay out of the translator: the chips come from the original (0.22)
-                text, model = translate(strip_roll_tags(row["content"]), src, dst, generate, names)
+                text, model = translate_long(strip_roll_tags(row["content"]), src, dst, generate, names)
             except Exception as e:  # noqa: BLE001 - a missing caption, not an error for the player
                 logger.warning("translation of message %s to %s failed: %s", message_id, dst, type(e).__name__)
                 continue

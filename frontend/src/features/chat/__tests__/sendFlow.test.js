@@ -250,3 +250,17 @@ test('/ai context is shown to the requester only, never saved to the room', asyn
   expect(onPrivateNotice).toHaveBeenCalledWith({ title: 'Only you can see this (Storyteller context)', markdown: '### Chronicle memory\nsecret notes' });
   expect(c.onAppend).not.toHaveBeenCalled();
 });
+
+test('a suspended character and a too long line are explained in the app language', async () => {
+  const errorFor = async (status, data) => {
+    const onError = jest.fn();
+    const ok = await sendChatMessage(
+      { api: async () => ({ ok: false, status, data }), campaign: { id: 3 }, location: { id: 7, type: 'custom' }, user: { id: 1 }, speakAs: 'character', character: { id: 4, name: 'Mara' }, onError },
+      'hello',
+    );
+    expect(ok).toBe(false);
+    return onError.mock.calls[0][0];
+  };
+  expect(await errorFor(403, { error: 'x', error_code: 'character_suspended', message: 'See me first.' })).toMatch(/on hold\. See me first\.$/);
+  expect(await errorFor(400, { error: 'x', code: 'message_too_long', max_chars: 8000 })).toMatch(/at most 8000/);
+});

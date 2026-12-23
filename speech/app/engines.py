@@ -36,17 +36,19 @@ class PocketEngine:
     def __init__(self):
         self._model = None
         self._states = {}
+        self._lock = threading.Lock()
         self.error = None
 
     def ok(self):
-        if self._model is None and self.error is None:
-            try:
-                from pocket_tts import TTSModel
-                self._model = TTSModel.load_model(config=f"hf://{POCKET_REPO}/greek.yaml")
-            except Exception as e:  # model missing or broken: Greek falls back to Piper
-                self.error = repr(e)
-                log.exception("pocket tts failed to load")
-        return self._model is not None
+        with self._lock:  # a line that comes in during the warm-up load waits for it
+            if self._model is None and self.error is None:
+                try:
+                    from pocket_tts import TTSModel
+                    self._model = TTSModel.load_model(config=f"hf://{POCKET_REPO}/greek.yaml")
+                except Exception as e:  # model missing or broken: Greek falls back to Piper
+                    self.error = repr(e)
+                    log.exception("pocket tts failed to load")
+            return self._model is not None
 
     def synth(self, vid, text, wav_path):
         import scipy.io.wavfile as wf

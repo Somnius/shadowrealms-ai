@@ -182,14 +182,13 @@ class GPUResourceMonitor:
     
     def _determine_overall_performance_mode(self, cpu_usage: float, memory_usage: float, gpu_status: list[GPUStatus]) -> PerformanceMode:
         """Determine overall system performance mode"""
-        # Check if any GPU is in slow mode
-        if any(gpu.performance_mode == PerformanceMode.SLOW for gpu in gpu_status):
+        # CPU and RAM only. The per-GPU mode is for display: a loaded Storyteller model is meant to
+        # fill the card, and its own generation is what drives utilisation, so neither is a reason
+        # to shorten the next reply. The RAM limits are above what the big model keeps in use while
+        # it is loaded (about 52 of 62 GB).
+        if cpu_usage > 90 or memory_usage > 95:
             return PerformanceMode.SLOW
-        
-        # Check system resources
-        if cpu_usage > 90 or memory_usage > 90:
-            return PerformanceMode.SLOW
-        elif cpu_usage > 80 or memory_usage > 80:
+        elif cpu_usage > 80 or memory_usage > 90:
             return PerformanceMode.MEDIUM
         else:
             return PerformanceMode.FAST
@@ -343,7 +342,24 @@ def main():
         logger.error(f"Monitoring error: {e}")
         raise
 
-def start_http_server(monitor, port=8000):
+def http_bind_from_env(environ=None):
+    """(host, port) for the /status server, or None when it is turned off.
+
+    SR_MONITOR_HOST defaults to loopback; the Docker image sets 0.0.0.0 so the published port works.
+    SR_MONITOR_PORT 0 or empty means no server: the backend reads the status file, not this port.
+    """
+    environ = os.environ if environ is None else environ
+    raw = str(environ.get('SR_MONITOR_PORT', '8000')).strip()
+    try:
+        port = int(raw) if raw else 0
+    except ValueError:
+        logger.warning(f"SR_MONITOR_PORT is not a number ({raw!r}); HTTP server not started")
+        return None
+    if not 0 < port < 65536:
+        return None
+    return (environ.get('SR_MONITOR_HOST') or '127.0.0.1').strip(), port
+
+def start_http_server(monitor, port=8000, host='127.0.0.1'):
     """Start HTTP server for monitoring service"""
     from http.server import HTTPServer, BaseHTTPRequestHandler
     import json
@@ -388,8 +404,13 @@ def start_http_server(monitor, port=8000):
                 self.end_headers()
     
     def run_server():
-        server = HTTPServer(('0.0.0.0', port), MonitoringHandler)
-        logger.info(f"Monitoring HTTP server started on port {port}")
+        try:
+            server = HTTPServer((host, port), MonitoringHandler)
+        except OSError as e:
+            # The status file is what the backend reads, so keep monitoring without the port.
+            logger.error(f"Monitoring HTTP server not started on {host}:{port}: {e}")
+            return
+        logger.info(f"Monitoring HTTP server started on {host}:{port}")
         server.serve_forever()
     
     # Start HTTP server in a separate thread
@@ -409,11 +430,9 @@ if __name__ == "__main__":
         }
         
         monitor = GPUResourceMonitor(config)
-        # Start HTTP server in a separate thread
-        import threading
-        http_thread = threading.Thread(target=start_http_server, args=(monitor, 8000))
-        http_thread.daemon = True
-        http_thread.start()
+        http_bind = http_bind_from_env()
+        if http_bind:
+            start_http_server(monitor, port=http_bind[1], host=http_bind[0])
         main()
     else:
         # Run standalone tests

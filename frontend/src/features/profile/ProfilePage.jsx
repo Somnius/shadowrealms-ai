@@ -104,7 +104,7 @@ function ImagePicker({ label, onPick, toast }) {
       <input
         ref={ref}
         type="file"
-        accept="image/*"
+        accept="image/png,image/jpeg,image/gif,image/webp,image/avif,image/bmp"
         className="sr-visually-hidden"
         tabIndex={-1}
         aria-hidden="true"

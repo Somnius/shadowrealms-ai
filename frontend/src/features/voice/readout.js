@@ -10,6 +10,8 @@ export const SPOKEN_MAX = 4000; // a whole Storyteller reply, spoken in chunks (
 export const CHUNK_MAX = 220;
 export const SHORT = 60;
 const DICE_MAX = 200;
+const RAW_MAX = SPOKEN_MAX * 4; // the text is cut to this before any pattern runs over it
+const REASON_MAX = 600; // a roll line longer than this is read without its reason
 
 /** The kind of read-out rule a message falls under, or null when it is never spoken. */
 export function readoutKind(msg) {
@@ -36,9 +38,10 @@ export function shouldRead(msg, rules, myUserId) {
 /** Markdown and emoji off, whitespace collapsed: what the voice should say. */
 export function plainText(text) {
   return String(text || '')
+    .slice(0, RAW_MAX)
     .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/!\[[^[\]]*\]\([^[)]*\)/g, ' ')
+    .replace(/\[([^[\]]*)\]\([^[)]*\)/g, '$1')
     .replace(/[*_`~>#|]+/g, '')
     .replace(/\p{Extended_Pictographic}️?/gu, '')
     .replace(/\s+/g, ' ')
@@ -48,9 +51,10 @@ export function plainText(text) {
 /** The words spoken for a message: dice as one sentence with the roller's name, else the text. */
 export function spokenText(msg) {
   const kind = readoutKind(msg);
-  const text = plainText(stripTags(msg && msg.content));
+  const content = String((msg && msg.content) || '').slice(0, RAW_MAX);
+  const text = plainText(stripTags(content));
   if (kind === 'dice') {
-    const first = plainText(String((msg && msg.content) || '').split('\n')[0]);
+    const first = plainText(content.split('\n')[0]);
     const who = presentSpeaker(msg).name;
     const line = first.toLowerCase().startsWith(String(who).toLowerCase()) ? first : `${who}: ${first}`;
     return line.slice(0, DICE_MAX);
@@ -111,7 +115,8 @@ export function rollRequestSentence(req, lang) {
 }
 
 function rollReason(content) {
-  const first = String(content || '').split('\n')[0];
+  const first = String(content || '').slice(0, RAW_MAX).split('\n')[0];
+  if (first.length > REASON_MAX) return { reason: '', reroll: false };
   const m = /\bfor \*\*(.+?)\*\*\s*$/.exec(first);
   let reason = m ? m[1].trim() : '';
   const reroll = /\s*\(Willpower reroll\)$/.test(reason);
@@ -148,7 +153,7 @@ export function diceSentence(who, content, marker, lang) {
   return `${bits.join(', ').slice(0, DICE_MAX)}.`;
 }
 
-const SPLIT = /([.!?…;·\u037e]+["'”»’)\]]*)\s+|\n+/g;
+const SPLIT = /([.!?…;·\u037e]["'”»’)\]]*)\s+|\n+/g;
 
 /** Sentences (Greek and English punctuation, closing quotes kept), short ones joined, long cut. */
 export function splitChunks(text, cap = CHUNK_MAX) {
@@ -200,7 +205,7 @@ export function spokenParts(msg, { listenLang = 'en', marker = null, rollSource 
     const text = spokenText(msg);
     return text ? [{ text, lang: guessLang(text) }] : [];
   }
-  const lang = msg.lang || guessLang(String(msg.content || '').replace(ROLL_TAG_RE, ' '));
+  const lang = msg.lang || guessLang(String(msg.content || '').slice(0, RAW_MAX).replace(ROLL_TAG_RE, ' '));
   const parts = splitChunks(spokenText(msg)).map((text) => ({ text, lang }));
   if (kind === 'storyteller') {
     const src = rollSource === undefined ? msg.content : rollSource;
