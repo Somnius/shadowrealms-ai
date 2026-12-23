@@ -163,7 +163,7 @@ def normalise(text: str, lang: str) -> str:
     else:
         text = greek_words_for_english(text)
     text = re.sub(r"[ \t]+", " ", text)
-    text = re.sub(r"\s*\n\s*", "\n", text)
+    text = "\n".join(line.strip() for line in text.split("\n") if line.strip())  # linear, no regex backtracking
     return text.strip()
 
 

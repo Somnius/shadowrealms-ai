@@ -26,12 +26,12 @@ def test_env_loading():
                         if value == 'your-super-secret-key-here-change-this':
                             print("⚠️  FLASK_SECRET_KEY still has default value")
                         else:
-                            print(f"✅ FLASK_SECRET_KEY loaded: {value[:20]}...")
+                            print(f"✅ FLASK_SECRET_KEY loaded ({len(value)} chars)")
                     elif key == 'JWT_SECRET_KEY':
                         if value == 'your-jwt-secret-key-here-change-this':
                             print("⚠️  JWT_SECRET_KEY still has default value")
                         else:
-                            print(f"✅ JWT_SECRET_KEY loaded: {value[:20]}...")
+                            print(f"✅ JWT_SECRET_KEY loaded ({len(value)} chars)")
     else:
         print("❌ .env file not found")
         print("   Create it from template: cp env.template .env")
@@ -71,14 +71,14 @@ def test_env_loading():
         # Test secret key loading
         secret_key = Config.SECRET_KEY
         if secret_key and secret_key != 'dev-secret-key-change-in-production':
-            print(f"✅ Flask SECRET_KEY loaded: {secret_key[:20]}...")
+            print(f"✅ Flask SECRET_KEY loaded ({len(secret_key)} chars)")
         else:
             print("⚠️  Flask SECRET_KEY using fallback value")
         
         # Test JWT secret key
         jwt_key = Config.JWT_SECRET_KEY
         if jwt_key and jwt_key != 'jwt-secret-key-change-in-production':
-            print(f"✅ JWT_SECRET_KEY loaded: {jwt_key[:20]}...")
+            print(f"✅ JWT_SECRET_KEY loaded ({len(jwt_key)} chars)")
         else:
             print("⚠️  Flask JWT_SECRET_KEY using fallback value")
         

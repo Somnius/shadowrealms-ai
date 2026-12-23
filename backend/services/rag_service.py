@@ -127,7 +127,7 @@ class RAGService:
         """Generate unique ID for memory entry"""
         # Create hash from content and context
         hash_input = f"{content}_{context.get('campaign_id', '')}_{context.get('user_id', '')}_{datetime.now().isoformat()}"
-        return hashlib.md5(hash_input.encode()).hexdigest()
+        return hashlib.md5(hash_input.encode(), usedforsecurity=False).hexdigest()
     
     def store_memory(self, content: str, memory_type: str, context: Dict[str, Any], metadata: Dict[str, Any] = None) -> str:
         """Store memory in appropriate collection"""
