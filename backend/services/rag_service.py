@@ -7,8 +7,8 @@ Comprehensive memory system for campaign continuity and context awareness
 import os
 import json
 import logging
-import hashlib
 import time
+import uuid
 from typing import Dict, Any, List, Optional
 from datetime import datetime
 import chromadb
@@ -125,9 +125,7 @@ class RAGService:
     
     def _generate_id(self, content: str, context: Dict[str, Any]) -> str:
         """Generate unique ID for memory entry"""
-        # Create hash from content and context
-        hash_input = f"{content}_{context.get('campaign_id', '')}_{context.get('user_id', '')}_{datetime.now().isoformat()}"
-        return hashlib.md5(hash_input.encode(), usedforsecurity=False).hexdigest()
+        return uuid.uuid4().hex
     
     def store_memory(self, content: str, memory_type: str, context: Dict[str, Any], metadata: Dict[str, Any] = None) -> str:
         """Store memory in appropriate collection"""

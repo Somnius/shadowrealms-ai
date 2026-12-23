@@ -130,7 +130,11 @@ def create_app(config_class=Config):
     def get_readme():
         """Serve README.md file"""
         try:
-            readme_path = '/app/README.md'
+            # Docker mounts it beside main.py (/app/README.md); in a checkout it is one level up.
+            here = os.path.dirname(os.path.abspath(__file__))
+            readme_path = os.path.join(here, 'README.md')
+            if not os.path.isfile(readme_path):
+                readme_path = os.path.join(os.path.dirname(here), 'README.md')
             with open(readme_path, 'r', encoding='utf-8') as f:
                 content = f.read()
             return content, 200, {'Content-Type': 'text/plain; charset=utf-8'}
