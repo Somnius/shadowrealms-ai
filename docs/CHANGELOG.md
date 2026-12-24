@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-24
+
 ### Added
 
 - `scripts/sr-down-alert.sh`: a Telegram message when the native site goes down and when it's back, with a 5-minute systemd user timer (docs/NATIVE.md).
