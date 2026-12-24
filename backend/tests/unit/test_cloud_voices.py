@@ -19,7 +19,8 @@ def test_read_config_defaults_and_junk():
     assert cloud_voices.read_config({"cloud_voices_tier": "maybe"}.get)["tier"] == "off"
 
 
-@pytest.mark.parametrize("body", [None, {"tier": "on"}, {"tier": "free", "model": "gpt"}, {"tier": "free", "x": 1}])
+@pytest.mark.parametrize("body", [None, {"tier": "on"}, {"tier": "free", "model": "gpt"}, {"tier": "free", "x": 1},
+                                  {"tier": "free", "override": "yes"}])
 def test_validate_config_rejects(body):
     with pytest.raises(RequestValidationError):
         cloud_voices.validate_config(body)
@@ -204,9 +205,9 @@ def google(monkeypatch, api):  # noqa: F811
 
 def test_own_key_is_encrypted_and_never_returned(api, google):  # noqa: F811
     url = "/api/voice/gemini-key"
-    assert api("GET", url, 5).get_json() == {"set": False, "masked": ""}
+    assert api("GET", url, 5).get_json() == {"set": False, "masked": "", "override": False}
     r = api("PUT", url, 5, {"key": f" {KEY} "})
-    assert r.get_json() == {"set": True, "masked": "••••2345", "checked": True}
+    assert r.get_json() == {"set": True, "masked": "••••2345", "checked": True, "override": False}
     assert google["asked"] == {"key": KEY}
     stored = api.raw.execute("SELECT user_id, key_enc FROM user_gemini_keys").fetchall()
     assert len(stored) == 1 and stored[0][0] == 5 and KEY not in stored[0][1]
@@ -214,7 +215,7 @@ def test_own_key_is_encrypted_and_never_returned(api, google):  # noqa: F811
     assert api("GET", url, 3).get_json()["set"] is False  # nobody else's
     api("PUT", url, 5, {"key": KEY[:-4] + "9876"})
     assert api("GET", url, 5).get_json()["masked"] == "••••9876"
-    assert api("DELETE", url, 5).get_json() == {"set": False, "masked": ""}
+    assert api("DELETE", url, 5).get_json() == {"set": False, "masked": "", "override": False}
     assert api.raw.execute("SELECT COUNT(*) FROM user_gemini_keys").fetchone()[0] == 0
 
 
@@ -249,10 +250,31 @@ def test_own_key_speaks_only_for_its_listener(api, google, monkeypatch):  # noqa
         assert _last_tts(api)["cloud"] == own and KEY not in r.get_data(as_text=True)
         api("POST", "/api/voice/tts/jobs", 3, {"message_id": 1})
         assert "cloud" not in _last_tts(api)
-    # where an admin switched the chronicle on, the site's key is used
+    # where an admin switched the chronicle on, their own key still comes first; the rest use the site's
+    site = {"tier": "paid", "model": cloud_voices.DEFAULT_MODEL}
+    api("PUT", "/api/campaigns/10/voice-settings", 1, {"site_cloud_voices": True})
+    for uid, cloud in ((5, own), (3, site)):
+        api("POST", "/api/voice/tts/jobs", uid, {"message_id": 1})
+        assert _last_tts(api)["cloud"] == cloud
+
+
+def test_admin_override_puts_the_site_key_first(api, google, monkeypatch):  # noqa: F811
+    store = {"cloud_voices_tier": "paid"}
+    _settings(monkeypatch, store)
+    api("PUT", "/api/voice/gemini-key", 5, {"key": KEY})
+    assert api("GET", "/api/voice/cloud-settings", 1).get_json()["override"] is False
+    r = api("PUT", "/api/voice/cloud-settings", 1, {"tier": "paid", "override": True}).get_json()
+    assert r["override"] is True and store["cloud_voices_override"] == "1"
+    assert api("PUT", "/api/voice/cloud-settings", 1, {"tier": "paid"}).get_json()["override"] is True  # not sent: kept
+    assert api("PUT", "/api/voice/cloud-settings", 5, {"tier": "paid", "override": False}).status_code == 403
+    assert api("GET", "/api/voice/gemini-key", 5).get_json()["override"] is True
+    api("POST", "/api/voice/tts/jobs", 5, {"message_id": 1})
+    assert _last_tts(api)["cloud"]["tier"] == "own"  # the site's voices are not on for this chronicle
     api("PUT", "/api/campaigns/10/voice-settings", 1, {"site_cloud_voices": True})
     api("POST", "/api/voice/tts/jobs", 5, {"message_id": 1})
     assert _last_tts(api)["cloud"] == {"tier": "paid", "model": cloud_voices.DEFAULT_MODEL}
+    api("PUT", "/api/voice/cloud-settings", 1, {"tier": "paid", "override": False})
+    assert "cloud_voices_override" not in store
 
 
 def test_own_key_keeps_a_picked_local_voice():

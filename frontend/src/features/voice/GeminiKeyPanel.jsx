@@ -1,6 +1,6 @@
 /**
  * Profile → Your own Gemini key (/voice/gemini-key): lines this player listens to are spoken by
- * Gemini on their key where the site doesn't pay for it. The key is write-only: the server only
+ * Gemini on their key, before the site's key unless the admin overrides that. The key is write-only: the server only
  * says whether one is set and its last four characters.
  */
 import { useEffect, useState } from 'react';
@@ -70,9 +70,10 @@ export default function GeminiKeyPanel() {
     <Panel title={t('voice:ownKey.title', 'Your own Gemini key')} icon="ear" data-testid="own-gemini-key">
       <form className="sr-form" onSubmit={save}>
         <p className="sr-muted">
-          {t('voice:ownKey.body', 'With a Google Gemini API key of your own, the lines you listen to are spoken by Gemini’s voices, in chronicles where the site doesn’t already provide them. Only you hear them, and use counts on your Google account.')}
+          {t('voice:ownKey.body', 'We suggest adding a Google Gemini API key of your own. The lines you listen to are then spoken by Gemini’s voices on your key, in every chronicle. Only you hear them, and use counts on your Google account.')}
         </p>
         <p>{status.set ? t('voice:ownKey.set', 'Key saved: {{masked}}', { masked: status.masked }) : t('voice:ownKey.none', 'No key saved.')}</p>
+        {status.override ? <p className="sr-muted">{t('voice:ownKey.override', 'The site admin currently uses the site’s key first in chronicles where cloud voices are on. Your key is used in the others.')}</p> : null}
         <Input
           type="password"
           autoComplete="off"

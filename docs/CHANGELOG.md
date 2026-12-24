@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `scripts/sr-down-alert.sh`: a Telegram message when the native site goes down and when it's back, with a 5-minute systemd user timer (docs/NATIVE.md).
 - Backups: `scripts/sr-backup.sh` (create, list, verify, restore, prune) for both installs, Admin → Backups (back up now, list, download, delete), and a nightly backup on the native install. See docs/BACKUPS.md.
-- Your own Gemini key (Profile → Account): the lines you listen to are spoken by Gemini's voices on your key, in chronicles where the site doesn't provide them. The key is checked with Google when you save it, stored encrypted and never shown again.
+- Your own Gemini key (Profile → Account): the lines you listen to are spoken by Gemini's voices on your key, in every chronicle. It comes before the site's key, unless an admin turns on "Use the site's key for everyone" (off by default). The key is checked with Google when you save it, stored encrypted and never shown again.
 - `SR_AUTO_JOIN_USERS`: site admins named there join every new chronicle automatically, with the role "admin", which doesn't count against max players.
 
 ### Changed

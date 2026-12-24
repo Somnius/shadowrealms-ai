@@ -1,6 +1,6 @@
 """
 A player's own Google Gemini key (docs/VOICE.md, "Your own Gemini key"): lines that player listens
-to are spoken by Gemini on their key when the site's key is not used for the chronicle.
+to are spoken by Gemini on their key, before the site's key unless the admin's override is on.
 
 Kept encrypted (services/secret_store.py) in its own table, so no query over `users` can carry it.
 The key goes to the speech service for the line being made, and nowhere else: it is never logged and

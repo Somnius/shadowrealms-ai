@@ -4,7 +4,7 @@
  * whether each is set is shown.
  */
 import { useCallback, useEffect, useState } from 'react';
-import { Button, Panel, Select, useToast } from '../../design';
+import { Button, Checkbox, Panel, Select, useToast } from '../../design';
 import { apiFetch, errorText, getCurrentToken } from '../../app/http';
 import { t } from '../../i18n';
 
@@ -15,12 +15,14 @@ export default function CloudVoicesPanel() {
   const [s, setS] = useState(null);
   const [tier, setTier] = useState('off');
   const [model, setModel] = useState('');
+  const [override, setOverride] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const take = (d) => {
     setS(d);
     setTier(d.tier);
     setModel(d.model);
+    setOverride(!!d.override);
   };
   const load = useCallback(() => {
     apiFetch(getCurrentToken(), '/voice/cloud-settings').then((r) => {
@@ -31,7 +33,7 @@ export default function CloudVoicesPanel() {
   const save = async (e) => {
     e.preventDefault();
     setBusy(true);
-    const r = await apiFetch(getCurrentToken(), '/voice/cloud-settings', { method: 'PUT', body: { tier, model } });
+    const r = await apiFetch(getCurrentToken(), '/voice/cloud-settings', { method: 'PUT', body: { tier, model, override } });
     setBusy(false);
     if (r.ok && r.data && r.data.tier) {
       take(r.data);
@@ -61,6 +63,12 @@ export default function CloudVoicesPanel() {
             onChange={(e) => setModel(e.target.value)}
             options={(s.models || []).map((m) => ({ value: m, label: m }))}
           />
+          <Checkbox
+            label={t('voice:cloud.override', 'Use the site’s key for everyone (override players’ own keys)')}
+            checked={override}
+            onChange={(e) => setOverride(e.target.checked)}
+          />
+          <p className="sr-muted sr-small">{t('voice:cloud.overrideHint', 'Off: a player’s own Gemini key comes first for the lines they hear, and the site’s key covers everyone else. On: where cloud voices are on for a chronicle, the site’s key is used for all its players.')}</p>
           <div className="sr-admin__kv">
             <div><strong>{t('voice:cloud.keyFree', 'Free key (GEMINI_API_KEY) set:')}</strong> {yesNo(keys.free)}</div>
             <div><strong>{t('voice:cloud.keyPaid', 'Paid key (GEMINI_API_KEY_PAID) set:')}</strong> {yesNo(keys.paid)}</div>
@@ -69,7 +77,7 @@ export default function CloudVoicesPanel() {
           {missing ? <p className="sr-admin__warn">{t('voice:cloud.missingKey', 'There is no key for this tier: lines will use the local voices.')}</p> : null}
           <p className="sr-muted sr-small">{t('voice:cloud.freeExplain', 'Free tier: no cost, but Google may use the text sent to it to improve its products.')}</p>
           <p className="sr-muted sr-small">{t('voice:cloud.paidExplain', 'Paid tier: Google does not use the text to improve its products; use is billed to the key’s Google project. Which tier applies depends on that project’s billing, not on this setting.')}</p>
-          <p className="sr-muted sr-small">{t('voice:cloud.optIn', 'A site admin must also turn on “Use cloud voices” for each chronicle, in Chronicle settings → Voice. Players can use a Gemini key of their own (Profile → Account) for the lines they hear. If Gemini fails, times out or is rate-limited, that line is spoken by the local voices.')}</p>
+          <p className="sr-muted sr-small">{t('voice:cloud.optIn', 'A site admin must also turn on “Use cloud voices” for each chronicle, in Chronicle settings → Voice. Suggest that players add a Gemini key of their own (Profile → Account): it works in every chronicle and doesn’t use the site’s quota. If Gemini fails, times out or is rate-limited, that line is spoken by the local voices.')}</p>
           <div className="sr-form__actions">
             <Button type="submit" variant="primary" loading={busy}>{t('common:save', 'Save')}</Button>
           </div>

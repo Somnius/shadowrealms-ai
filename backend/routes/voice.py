@@ -270,13 +270,17 @@ def _can_hear_cloud(cursor, user_id):
 
 
 def with_cloud(cursor, body, campaign_settings, user_id):
-    """The /tts body for one line and its listener: the site's Gemini, the listener's own, or local."""
+    """The /tts body for one line and its listener: Gemini on the listener's key or the site's, or local."""
     return cloud_voices.apply(body, _cloud_config(), campaign_settings,
-                              lambda: gemini_keys.get_key(cursor, user_id))
+                              lambda: gemini_keys.get_key(cursor, user_id), _cloud_override())
 
 
 def _cloud_config():
     return cloud_voices.read_config(_get_setting)
+
+
+def _cloud_override():
+    return cloud_voices.read_override(_get_setting)
 
 
 def _stt_config():
@@ -472,11 +476,11 @@ def tts_preview():
         cfg = _cloud_config()
         if cloud_voices.is_cloud_voice(vid):
             site = cfg["tier"] != "off" and data.get("own_key") is not True and _can_hear_cloud(cursor, _uid())
-            own = None if site else gemini_keys.get_key(cursor, _uid())
-            if site:
-                body["cloud"] = {"tier": cfg["tier"], "model": cfg["model"]}
-            elif own:
+            own = None if site and _cloud_override() else gemini_keys.get_key(cursor, _uid())
+            if own:
                 body["cloud"] = cloud_voices.own_cloud(own)
+            elif site:
+                body["cloud"] = {"tier": cfg["tier"], "model": cfg["model"]}
             elif cfg["tier"] == "off" or data.get("own_key") is True:
                 return jsonify({"error": "cloud_voices_off"}), 400
             # else: the sample is said by the local voice (the speech service ignores the gemini id)
@@ -758,12 +762,14 @@ def cloud_settings():
         _set_setting(cloud_voices.SETTING_TIER, None if cfg["tier"] == "off" else cfg["tier"])
         _set_setting(cloud_voices.SETTING_MODEL,
                      None if cfg["model"] == cloud_voices.DEFAULT_MODEL else cfg["model"])
+        if cfg["override"] is not None:
+            _set_setting(cloud_voices.SETTING_OVERRIDE, "1" if cfg["override"] else None)
     try:
         status, speech = speech_client.call_json("GET", "/health")
     except speech_client.SpeechUnavailable:
         status, speech = 503, {}
     keys = (speech.get("cloud") or {}).get("keys") if status == 200 else None
-    return jsonify(dict(_cloud_config(), models=list(cloud_voices.MODELS),
+    return jsonify(dict(_cloud_config(), override=_cloud_override(), models=list(cloud_voices.MODELS),
                         keys=keys if isinstance(keys, dict) else None)), 200
 
 
@@ -805,6 +811,7 @@ def my_gemini_key():
         else:
             key = gemini_keys.get_key(cursor, user_id)
         out = gemini_keys.status(key)
+        out["override"] = _cloud_override()  # the admin puts the site's key first where it is on
         if checked is not None:
             out["checked"] = checked
         return jsonify(out), 200

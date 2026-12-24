@@ -252,8 +252,11 @@
     "missingKey": "There is no key for this tier: lines will use the local voices.",
     "freeExplain": "Free tier: no cost, but Google may use the text sent to it to improve its products.",
     "paidExplain": "Paid tier: Google does not use the text to improve its products; use is billed to the key’s Google project. Which tier applies depends on that project’s billing, not on this setting.",
-    "optIn": "A site admin must also turn on “Use cloud voices” for each chronicle, in Chronicle settings → Voice. Players can use a Gemini key of their own (Profile → Account) for the lines they hear. If Gemini fails, times out or is rate-limited, that line is spoken by the local voices.",
-    "adminOnly": "Only a site admin can turn this on. With a Gemini key of your own (Profile → Account) you can still hear these voices yourself."
+    "optIn": "A site admin must also turn on “Use cloud voices” for each chronicle, in Chronicle settings → Voice. Suggest that players add a Gemini key of their own (Profile → Account): it works in every chronicle and doesn’t use the site’s quota. If Gemini fails, times out or is rate-limited, that line is spoken by the local voices.",
+    "adminOnly": "Only a site admin can turn this on. With a Gemini key of your own (Profile → Account) you hear these voices in every chronicle.",
+    "override": "Use the site’s key for everyone (override players’ own keys)",
+    "overrideHint": "Off: a player’s own Gemini key comes first for the lines they hear, and the site’s key covers everyone else. On: where cloud voices are on for a chronicle, the site’s key is used for all its players.",
+    "suggestOwn": "Better with your own key: any player can add a free Google Gemini key in Profile → Account."
   },
   "sttEngine": {
     "adminTitle": "Speech recognition",
@@ -281,7 +284,7 @@
   },
   "ownKey": {
     "title": "Your own Gemini key",
-    "body": "With a Google Gemini API key of your own, the lines you listen to are spoken by Gemini’s voices, in chronicles where the site doesn’t already provide them. Only you hear them, and use counts on your Google account.",
+    "body": "We suggest adding a Google Gemini API key of your own. The lines you listen to are then spoken by Gemini’s voices on your key, in every chronicle. Only you hear them, and use counts on your Google account.",
     "set": "Key saved: {{masked}}",
     "none": "No key saved.",
     "label": "Gemini API key",
@@ -297,6 +300,7 @@
     "failed": "Could not save the key",
     "removed": "Key removed.",
     "removeFailed": "Could not remove the key",
-    "hearLocal": "Gemini did not answer on your key, so this is the local voice."
+    "hearLocal": "Gemini did not answer on your key, so this is the local voice.",
+    "override": "The site admin currently uses the site’s key first in chronicles where cloud voices are on. Your key is used in the others."
   }
 }

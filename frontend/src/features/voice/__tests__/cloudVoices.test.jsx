@@ -36,9 +36,12 @@ test('admin panel shows keys present and saves the tier and model', async () => 
   await user.selectOptions(screen.getByLabelText('Cloud voices'), 'paid');
   expect(screen.getByText(/no key for this tier/)).toBeInTheDocument();
   await user.selectOptions(screen.getByLabelText('Model'), MODELS[1]);
+  const over = screen.getByLabelText(/Use the site’s key for everyone/);
+  expect(over).not.toBeChecked();
+  await user.click(over);
   await user.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() =>
-    expect(mockFetch).toHaveBeenCalledWith('tok', '/voice/cloud-settings', { method: 'PUT', body: { tier: 'paid', model: MODELS[1] } })
+    expect(mockFetch).toHaveBeenCalledWith('tok', '/voice/cloud-settings', { method: 'PUT', body: { tier: 'paid', model: MODELS[1], override: true } })
   );
 });
 

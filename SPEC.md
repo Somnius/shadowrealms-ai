@@ -148,7 +148,7 @@ Each statement is meant to be checkable against the running system.
 - Speak: a clip of up to the chronicle's limit (default 3 minutes) is recorded on the phone, sent only on Transcribe, transcribed on the server (Whisper on the GPU; on the native install tinyasr on the CPU first, Whisper as fallback), checked, edited and sent through the normal send path. Phone dictation is an alternative when the chronicle allows it.
 - Clips are kept as Opus for the chronicle's lifetime, playable by whoever may read the message, deleted with the message or the chronicle, and the Storyteller can delete all of a chronicle's clips.
 - Language override: lines are translated ahead of time into each listener's hear-in language, shown with "Show original"; a player can speak one language and send the other, keeping their words as the original.
-- Cloud voices (Gemini) on the site's key are off unless a site admin turns them on, for the site and for each chronicle. A player can add their own Gemini key for the lines they listen to. Any error falls back to the local voice.
+- Cloud voices (Gemini) on the site's key are off unless a site admin turns them on, for the site and for each chronicle. A player can add their own Gemini key for the lines they listen to; it comes before the site's key unless an admin turns on the override (off by default). Any error falls back to the local voice.
 - TTS audio and clips are reachable only by users who may read the message they belong to.
 
 ### 4.9 Moderation and safety

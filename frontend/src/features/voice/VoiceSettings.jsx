@@ -215,7 +215,8 @@ export function CloudVoicesChoice({ checked, onChange, locked = false, adminOnly
         disabled={locked}
         onChange={(e) => onChange(e.target.checked)}
       />
-      {adminOnly ? <p className="sr-muted sr-small">{t('voice:cloud.adminOnly', 'Only a site admin can turn this on. With a Gemini key of your own (Profile → Account) you can still hear these voices yourself.')}</p> : null}
+      {adminOnly ? <p className="sr-muted sr-small">{t('voice:cloud.adminOnly', 'Only a site admin can turn this on. With a Gemini key of your own (Profile → Account) you hear these voices in every chronicle.')}</p>
+        : <p className="sr-muted sr-small">{t('voice:cloud.suggestOwn', 'Better with your own key: any player can add a free Google Gemini key in Profile → Account.')}</p>}
       <p className="sr-muted sr-small">{t('voice:cloud.hint', 'Lines are spoken by Google’s Gemini voices: the text of each line is sent to Google. If Gemini fails or is busy, the local voices speak that line.')}</p>
     </fieldset>
   );
