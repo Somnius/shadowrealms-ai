@@ -139,3 +139,48 @@ def test_cloud_cache_key_has_provider_and_model():
     a = tts_key("gemini", f"{gemini.MODELS[0]}/Kore", "Hello", "24k")
     assert a != tts_key("gemini", f"{gemini.MODELS[1]}/Kore", "Hello", "24k")
     assert a != tts_key("piper", "Kore", "Hello", "24k")
+
+
+OWN = "AIzaSyTESTtestTESTtestTESTtest_-12345"
+
+
+def test_own_key_shape(keys):
+    assert gemini.valid_cloud({"tier": "own", "key": OWN}) == ("own", gemini.DEFAULT_MODEL)
+    for bad in (None, "", "short", 7, OWN + "\nX: 1"):
+        assert gemini.valid_cloud({"tier": "own", "key": bad}) is None
+    assert gemini.own_key({"tier": "free", "key": OWN}) is None  # only tier "own" uses a sent key
+    assert gemini.keys_present() == {"free": True, "paid": False}
+
+
+def test_own_key_is_the_one_sent(keys, tmp_path):
+    seen = []
+
+    def opener(req, timeout):
+        seen.append(req.get_header("X-goog-api-key"))
+        return _Resp(json.dumps({"candidates": [{"content": {"parts": [{"inlineData": {
+            "data": base64.b64encode(_wav()).decode()}}]}}]}).encode())
+
+    gemini.synth("Hi", "Kore", gemini.DEFAULT_MODEL, "own", str(tmp_path / "a.wav"), opener=opener, key=OWN)
+    gemini.synth("Hi", "Kore", gemini.DEFAULT_MODEL, "free", str(tmp_path / "b.wav"), opener=opener)
+    assert seen == [OWN, "free-test-key"]
+    with pytest.raises(gemini.CloudError) as e:  # never falls back to the site's key
+        gemini.synth("Hi", "Kore", gemini.DEFAULT_MODEL, "own", str(tmp_path / "c.wav"), opener=opener)
+    assert e.value.code == "no_key" and len(seen) == 2
+
+
+def test_check_key():
+    seen = []
+
+    def ok(req, timeout):
+        seen.append((req.get_method(), req.full_url, req.get_header("X-goog-api-key")))
+        return _Resp(b'{"models": []}')
+
+    gemini.check_key(OWN, opener=ok)
+    assert seen == [("GET", gemini.CHECK_API, OWN)] and OWN not in gemini.CHECK_API
+
+    def refused(req, timeout):
+        raise urllib.error.HTTPError(req.full_url, 400, "bad", {}, io.BytesIO(b"{}"))
+
+    with pytest.raises(gemini.CloudError) as e:
+        gemini.check_key(OWN, opener=refused)
+    assert e.value.code == "http_400"

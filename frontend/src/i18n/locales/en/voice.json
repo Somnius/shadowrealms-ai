@@ -79,7 +79,8 @@
     "defaultPlain": "Default",
     "hear": "Hear it",
     "hint": "Used for the Storyteller, actions and dice results for players who listen with server voices.",
-    "off": "Server voices are not running on this site, so the narrator voice cannot be chosen now. The default is used."
+    "off": "Server voices are not running on this site, so the narrator voice cannot be chosen now. The default is used.",
+    "gone": "{{name}} (not available here now)"
   },
   "gender": {
     "label": "Voice",
@@ -251,7 +252,8 @@
     "missingKey": "There is no key for this tier: lines will use the local voices.",
     "freeExplain": "Free tier: no cost, but Google may use the text sent to it to improve its products.",
     "paidExplain": "Paid tier: Google does not use the text to improve its products; use is billed to the key’s Google project. Which tier applies depends on that project’s billing, not on this setting.",
-    "optIn": "Each chronicle must also turn on “Use cloud voices” in Chronicle settings → Voice. If Gemini fails, times out or is rate-limited, that line is spoken by the local voices."
+    "optIn": "A site admin must also turn on “Use cloud voices” for each chronicle, in Chronicle settings → Voice. Players can use a Gemini key of their own (Profile → Account) for the lines they hear. If Gemini fails, times out or is rate-limited, that line is spoken by the local voices.",
+    "adminOnly": "Only a site admin can turn this on. With a Gemini key of your own (Profile → Account) you can still hear these voices yourself."
   },
   "sttEngine": {
     "adminTitle": "Speech recognition",
@@ -276,5 +278,25 @@
     "explainAuto": "tinyasr runs on the CPU, so it works while the chat model fills the GPU; Whisper needs about 2 GB of free GPU memory and is used when tinyasr is missing, fails or hears nothing.",
     "explainFlag": "tinyasr gives no confidence per word, so Laya checks its words without one; a higher threshold sends fewer of them to Krikri for a fix.",
     "noTinyOnly": "tinyasr is not installed in the speech service: with “tinyasr only” every recording will fail. Pick Auto or Whisper."
+  },
+  "ownKey": {
+    "title": "Your own Gemini key",
+    "body": "With a Google Gemini API key of your own, the lines you listen to are spoken by Gemini’s voices, in chronicles where the site doesn’t already provide them. Only you hear them, and use counts on your Google account.",
+    "set": "Key saved: {{masked}}",
+    "none": "No key saved.",
+    "label": "Gemini API key",
+    "replace": "New key",
+    "get": "Get a key from Google AI Studio",
+    "privacy": "The text of the lines you play, and of the next few so they are ready, is sent to Google. On Google’s free tier it may be used to improve their products. The key is stored encrypted and never shown again.",
+    "rules": "Works when messages are read with server voices. A voice someone picked for the narrator or a character stays as it is, and if Gemini fails or your quota runs out, the local voices speak.",
+    "save": "Save key",
+    "remove": "Remove key",
+    "saved": "Key saved. Google accepted it.",
+    "savedUnchecked": "Key saved, but Google could not be asked whether it works.",
+    "refused": "Google did not accept this key, so it was not saved.",
+    "failed": "Could not save the key",
+    "removed": "Key removed.",
+    "removeFailed": "Could not remove the key",
+    "hearLocal": "Gemini did not answer on your key, so this is the local voice."
   }
 }

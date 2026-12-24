@@ -1,7 +1,9 @@
 """
-Cloud voices (docs/VOICE.md, 0.23): Google Gemini TTS, off unless the site admin turns it on and
-a chronicle opts in. The speech service makes the call and holds the keys (GEMINI_API_KEY for the
-free tier, GEMINI_API_KEY_PAID for the paid tier); this side only decides which lines ask for it.
+Cloud voices (docs/VOICE.md, 0.23): Google Gemini TTS, off unless the site admin turns it on, for the
+site and for the chronicle. The speech service makes the call and holds the site's keys (GEMINI_API_KEY
+for the free tier, GEMINI_API_KEY_PAID for the paid tier); this side only decides which lines ask for it.
+Where the site's key is not used, a player's own key (services/gemini_keys.py) speaks the lines that
+player listens to.
 Settings live in app_settings: cloud_voices_tier (off | free | paid) and cloud_voices_model.
 """
 
@@ -49,17 +51,28 @@ def is_cloud_voice(voice_id: Any) -> bool:
 
 def active_for(config: Dict[str, str], campaign_settings: Any) -> bool:
     return config.get("tier") in ("free", "paid") and bool(
-        normalize_campaign_voice_settings(campaign_settings).get("cloud_voices"))
+        normalize_campaign_voice_settings(campaign_settings).get("site_cloud_voices"))
 
 
-def apply(body: Dict[str, Any], config: Dict[str, str], campaign_settings: Any) -> Dict[str, Any]:
-    """The POST /tts body for one line: asks for Gemini when the site and the chronicle allow it and
-    the line has no explicit local voice (a narrator pick or a character's own voice stays local);
-    otherwise a Gemini narrator pick is dropped so the local default speaks."""
+def own_cloud(key: str) -> Dict[str, str]:
+    """The `cloud` part of a /tts body on a player's own key: always the default (cheapest) model."""
+    return {"tier": "own", "model": DEFAULT_MODEL, "key": key}
+
+
+def apply(body: Dict[str, Any], config: Dict[str, str], campaign_settings: Any,
+          own_key: Callable[[], Optional[str]] = lambda: None) -> Dict[str, Any]:
+    """The POST /tts body for one line: asks for Gemini on the site's key when the site and the
+    chronicle allow it, else on the listener's own key (own_key(), read only when needed). A line with
+    an explicit local voice (a narrator pick or a character's own voice) stays local; without Gemini a
+    Gemini narrator pick is dropped so the local default speaks."""
     out = dict(body)
     local_pick = bool(out.get("voice")) and not is_cloud_voice(out.get("voice"))
     if active_for(config, campaign_settings) and not local_pick:
         out["cloud"] = {"tier": config["tier"], "model": config["model"]}
+        return out
+    key = None if local_pick else own_key()
+    if key:
+        out["cloud"] = own_cloud(key)
     elif is_cloud_voice(out.get("voice")):
         out.pop("voice")
     return out

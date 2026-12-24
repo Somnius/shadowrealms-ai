@@ -334,7 +334,7 @@ CREATE INDEX IF NOT EXISTS idx_user_moderation_log_created ON user_moderation_lo
 CREATE TABLE IF NOT EXISTS character_moderation (
     id                SERIAL PRIMARY KEY,
     character_id      INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
-    action            TEXT NOT NULL,       -- 'convert_to_npc' | 'kill'
+    action            TEXT NOT NULL,       -- 'kill' (old rows may say 'convert_to_npc')
     death_type        TEXT,                -- 'soft' | 'mid' | 'horrible'
     death_description TEXT,
     moderated_by      INTEGER REFERENCES users(id) ON DELETE SET NULL,
@@ -681,6 +681,15 @@ CREATE TABLE IF NOT EXISTS voice_audio (
 
 CREATE INDEX IF NOT EXISTS idx_voice_audio_message ON voice_audio(message_id);
 CREATE INDEX IF NOT EXISTS idx_voice_audio_key ON voice_audio(audio_key);
+
+-- -----------------------------------------------------------------------------
+-- user_gemini_keys: a player's own Gemini key, encrypted (services/gemini_keys.py)
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS user_gemini_keys (
+    user_id     INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    key_enc     TEXT NOT NULL,
+    created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
 
 -- -----------------------------------------------------------------------------
 -- voice_clips: recorded voice messages (Ogg/Opus in the speech service), kept for the chronicle's life

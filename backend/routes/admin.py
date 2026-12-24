@@ -456,32 +456,6 @@ def get_user_characters(user_id):
         logger.error(f"Error getting characters: {e}")
         return jsonify({'error': 'Failed to get characters'}), 500
 
-@bp.route('/characters/<int:character_id>/convert-to-npc', methods=['POST'])
-@require_admin()
-def convert_character_to_npc(character_id):
-    """Convert a player character to NPC"""
-    try:
-        admin_id = int(get_jwt_identity())
-        
-        db = get_db()
-        cursor = db.cursor()
-        
-        # Update character to be NPC
-        cursor.execute("""
-            INSERT INTO character_moderation (character_id, action, moderated_by, moderated_at)
-            VALUES (%s, 'convert_to_npc', %s, %s)
-        """, (character_id, admin_id, datetime.now()))
-        
-        db.commit()
-        cursor.close()
-        db.close()
-        
-        return jsonify({'message': 'Character converted to NPC'}), 200
-        
-    except Exception as e:
-        logger.error(f"Error converting character: {e}")
-        return jsonify({'error': 'Failed to convert character'}), 500
-
 @bp.route('/characters', methods=['GET'])
 @require_admin()
 def list_all_characters():

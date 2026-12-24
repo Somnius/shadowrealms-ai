@@ -69,7 +69,7 @@ export default function CloudVoicesPanel() {
           {missing ? <p className="sr-admin__warn">{t('voice:cloud.missingKey', 'There is no key for this tier: lines will use the local voices.')}</p> : null}
           <p className="sr-muted sr-small">{t('voice:cloud.freeExplain', 'Free tier: no cost, but Google may use the text sent to it to improve its products.')}</p>
           <p className="sr-muted sr-small">{t('voice:cloud.paidExplain', 'Paid tier: Google does not use the text to improve its products; use is billed to the key’s Google project. Which tier applies depends on that project’s billing, not on this setting.')}</p>
-          <p className="sr-muted sr-small">{t('voice:cloud.optIn', 'Each chronicle must also turn on “Use cloud voices” in Chronicle settings → Voice. If Gemini fails, times out or is rate-limited, that line is spoken by the local voices.')}</p>
+          <p className="sr-muted sr-small">{t('voice:cloud.optIn', 'A site admin must also turn on “Use cloud voices” for each chronicle, in Chronicle settings → Voice. Players can use a Gemini key of their own (Profile → Account) for the lines they hear. If Gemini fails, times out or is rate-limited, that line is spoken by the local voices.')}</p>
           <div className="sr-form__actions">
             <Button type="submit" variant="primary" loading={busy}>{t('common:save', 'Save')}</Button>
           </div>

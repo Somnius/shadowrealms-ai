@@ -49,8 +49,8 @@ export default function CreateChroniclePage() {
   const [narrator, setNarrator] = useState(narratorOf(null));
   const [cloud, setCloud] = useState(false);
   const catalog = useVoiceCatalog();
-  // the catalog lists Gemini voices only when the site admin turned cloud voices on
-  const cloudAvailable = !!(catalog && (catalog.cloud_voices || []).length);
+  // the catalog lists Gemini voices only when they are on for the site; only a site admin gives them to a chronicle
+  const cloudAvailable = !!(catalog && catalog.can_enable_cloud && (catalog.cloud_voices || []).length);
   const [error, setError] = useState('');
 
   const submit = async (e) => {
@@ -74,7 +74,7 @@ export default function CreateChroniclePage() {
       return;
     }
     // voice read-out defaults: best effort, they can be changed later in Chronicle settings
-    await api(`/campaigns/${r.data.campaign_id}/voice-settings`, { method: 'PUT', body: { defaults: readout, ...narrator, ...(cloudAvailable ? { cloud_voices: cloud } : {}) } });
+    await api(`/campaigns/${r.data.campaign_id}/voice-settings`, { method: 'PUT', body: { defaults: readout, ...narrator, ...(cloudAvailable ? { site_cloud_voices: cloud } : {}) } });
     toast({ tone: 'ok', title: t('chronicle:create.done', 'Chronicle created.') });
     await reload();
     navigate(`/chronicles/${r.data.campaign_id}`);

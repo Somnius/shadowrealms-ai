@@ -1,8 +1,9 @@
-"""Cloud voices (0.23): Google Gemini TTS, opt-in per chronicle, never required.
+"""Cloud voices (0.23): Google Gemini TTS, switched on per chronicle, never required.
 
-The backend sends `cloud: {tier, model}` only when the site admin turned cloud voices on and the
-chronicle opted in. Keys come from the environment of this container: GEMINI_API_KEY (free tier)
-and GEMINI_API_KEY_PAID (paid tier). Keys are never logged or returned, only whether they are set.
+The backend sends `cloud: {tier, model}` only when the site admin turned cloud voices on for the site
+and the chronicle. The site's keys come from the environment of this service: GEMINI_API_KEY (free
+tier) and GEMINI_API_KEY_PAID (paid tier). Tier "own" is a listener's own key, sent with the request
+and kept only until its line is made. Keys are never logged or returned, only whether they are set.
 Any error, timeout or 429 makes the caller fall back to the local voice for that line.
 Stdlib only, so the tests import it without the models.
 """
@@ -11,6 +12,7 @@ import datetime
 import io
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -18,6 +20,9 @@ import urllib.request
 import wave
 
 API = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+CHECK_API = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1"
+OWN = "own"
+_KEY = re.compile(r"[A-Za-z0-9_.\-]{20,200}")
 MODELS = ("gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview",
           "gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts")
 DEFAULT_MODEL = MODELS[0]
@@ -78,9 +83,19 @@ def valid_cloud(cloud):
     if not isinstance(cloud, dict):
         return None
     tier, model = cloud.get("tier"), cloud.get("model") or DEFAULT_MODEL
-    if tier not in TIERS or model not in MODELS or not key_for(tier):
+    if model not in MODELS:
+        return None
+    if tier == OWN:
+        return (tier, model) if own_key(cloud) else None
+    if tier not in TIERS or not key_for(tier):
         return None
     return tier, model
+
+
+def own_key(cloud):
+    """The listener's own key in a request, when it can be one (safe as a header), else None."""
+    key = cloud.get("key") if cloud.get("tier") == OWN else None
+    return key if isinstance(key, str) and _KEY.fullmatch(key) else None
 
 
 def listing():
@@ -131,7 +146,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
 
-def synth_until(deadline, text, name, model, tier, wav_path, opener=None):
+def synth_until(deadline, text, name, model, tier, wav_path, opener=None, key=None):
     """synth() bounded by a total deadline (time.monotonic()): CloudError('timeout') when it passes.
     The call runs in a daemon thread; a late answer is dropped (its temp dir is gone by then)."""
     left = deadline - time.monotonic()
@@ -141,7 +156,7 @@ def synth_until(deadline, text, name, model, tier, wav_path, opener=None):
 
     def go():
         try:
-            synth(text, name, model, tier, wav_path, timeout=left, opener=opener)
+            synth(text, name, model, tier, wav_path, timeout=left, opener=opener, **({"key": key} if key else {}))
         except BaseException as e:  # noqa: BLE001  handed to the caller
             box["e"] = e
 
@@ -154,25 +169,36 @@ def synth_until(deadline, text, name, model, tier, wav_path, opener=None):
         raise box["e"]
 
 
-def synth(text, name, model, tier, wav_path, timeout=20, opener=None):
+def synth(text, name, model, tier, wav_path, timeout=20, opener=None, key=None):
     """One line to a WAV file. Raises CloudError (never with the key in it)."""
-    key = key_for(tier)
+    key = key or key_for(tier)
     if not key:
         raise CloudError("no_key")
-    req = urllib.request.Request(API.format(model=model), method="POST",
-                                 data=json.dumps(request_body(text, name)).encode("utf-8"),
-                                 headers={"Content-Type": "application/json", "x-goog-api-key": key})
+    data = _ask(urllib.request.Request(API.format(model=model), method="POST",
+                                       data=json.dumps(request_body(text, name)).encode("utf-8"),
+                                       headers={"Content-Type": "application/json", "x-goog-api-key": key}),
+                timeout, opener)
+    with open(wav_path, "wb") as f:
+        f.write(wav_bytes(data))
+
+
+def check_key(key, timeout=10, opener=None):
+    """Does Google accept this key? Lists one model: free, and nothing is spoken. Raises CloudError."""
+    if not own_key({"tier": OWN, "key": key}):
+        raise CloudError("http_400")
+    _ask(urllib.request.Request(CHECK_API, headers={"x-goog-api-key": key}), timeout, opener)
+
+
+def _ask(req, timeout, opener):
     try:
         with (opener or _OPENER.open)(req, timeout=timeout) as r:
-            data = json.loads(r.read().decode("utf-8"))
+            return json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         raise CloudError("rate_limited" if e.code == 429 else f"http_{e.code}")
     except (TimeoutError, OSError) as e:  # URLError is an OSError; socket timeouts too
         raise CloudError("timeout" if "timed out" in str(e).lower() else "network", type(e).__name__)
     except ValueError:
         raise CloudError("bad_response")
-    with open(wav_path, "wb") as f:
-        f.write(wav_bytes(data))
 
 
 class Stats:

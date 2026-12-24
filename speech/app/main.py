@@ -210,7 +210,7 @@ class TTSReq(BaseModel):
     gender: str | None = None
     accent: str | None = None
     role: str | None = None
-    cloud: dict | None = None  # {tier: free|paid, model}: Gemini for this line (0.23)
+    cloud: dict | None = None  # {tier: free|paid|own, model, key?}: Gemini for this line (0.23)
 
 
 @app.post("/tts", dependencies=[Depends(auth)])
@@ -236,13 +236,27 @@ def tts(req: TTSReq):
             diskcache.touch(_tts_paths(gkey)[0])
             return cloud_lane.add_done(dict(meta, cached=True))
         return cloud_lane.submit(dict(voice=meta["voice"], key=gkey, text=text,
-                                    cloud=dict(tier=tier, model=model, name=name),
+                                    cloud=dict(tier=tier, model=model, name=name, key=gemini.own_key(req.cloud)),
                                     fallback=dict(voice=vid, key=key)), dict(meta, cached=False))
     meta = dict(voice=vid, key=key)
     if os.path.exists(_tts_paths(key)[0]):
         diskcache.touch(_tts_paths(key)[0])  # a hit is a use: keep it out of the next eviction
         return tts_lane.add_done(dict(meta, cached=True))
     return tts_lane.submit(dict(voice=vid, key=key, text=text), dict(meta, cached=False))
+
+
+class KeyReq(BaseModel):
+    key: str
+
+
+@app.post("/cloud/check", dependencies=[Depends(auth)])
+def cloud_check(req: KeyReq):
+    """Whether Google accepts a player's own Gemini key: {ok: true} or {ok: false, error}."""
+    try:
+        gemini.check_key(req.key)
+    except gemini.CloudError as e:
+        return {"ok": False, "error": e.code}
+    return {"ok": True}
 
 
 @app.get("/tts/{job_id}", dependencies=[Depends(auth)])

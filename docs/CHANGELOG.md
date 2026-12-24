@@ -11,10 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `scripts/sr-down-alert.sh`: a Telegram message when the native site goes down and when it's back, with a 5-minute systemd user timer (docs/NATIVE.md).
 - Backups: `scripts/sr-backup.sh` (create, list, verify, restore, prune) for both installs, Admin → Backups (back up now, list, download, delete), and a nightly backup on the native install. See docs/BACKUPS.md.
+- Your own Gemini key (Profile → Account): the lines you listen to are spoken by Gemini's voices on your key, in chronicles where the site doesn't provide them. The key is checked with Google when you save it, stored encrypted and never shown again.
 - `SR_AUTO_JOIN_USERS`: site admins named there join every new chronicle automatically, with the role "admin", which doesn't count against max players.
 
 ### Changed
 
+- Cloud voices on the site's key: only a site admin can switch them on for a chronicle, on the free and the paid tier. Storytellers can still switch them off. Chronicles where a Storyteller had turned them on go back to the local voices until an admin switches them on.
+- Removed the unused "Convert to NPC" admin call, which said it worked but changed nothing.
 - README, SPEC, TECH_STACK and the docs index describe the native install, the local gate, tinyasr and the setup without Ollama.
 - `native/build.sh` defaults to `~/.local/share/shadowrealms`, the same home as `setup.sh` and `sr-native.sh`.
 - Docker: `OLLAMA_URL` comes from `.env` now (it was fixed in `docker-compose.yml`), so leaving it empty turns Ollama off there too. Unset keeps the old default.

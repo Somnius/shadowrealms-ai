@@ -123,6 +123,7 @@ ROUTE_LIMITS = {
     "voice.tts_job_status": ("240 per minute", user_or_ip_key),
     "voice.tts_audio": ("120 per minute", user_or_ip_key),
     "voice.tts_preview": ("10 per minute", user_or_ip_key),
+    "voice.my_gemini_key": ("20 per minute", user_or_ip_key),  # saving one asks Google about it
     # speaking (Phase 3): upload + transcription, then polling; replay like the TTS audio
     "voice.create_clip": ("6 per minute;60 per hour", user_or_ip_key),
     "voice.stt_job_status": ("120 per minute", user_or_ip_key),

@@ -218,12 +218,6 @@ export const api = {
       body: JSON.stringify({ action }),
     }),
   
-  convertCharacterToNPC: (token, characterId) =>
-    authFetch(`${API_URL}/admin/characters/${characterId}/convert-to-npc`, {
-      method: 'POST',
-      headers: { 'Authorization': `Bearer ${token}` }
-    }),
-  
   killCharacter: (token, characterId, deathType) =>
     authFetch(`${API_URL}/admin/characters/${characterId}/kill`, {
       method: 'POST',

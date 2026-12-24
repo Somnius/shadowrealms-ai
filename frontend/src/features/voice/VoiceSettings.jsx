@@ -103,6 +103,8 @@ export function NarratorVoices({ value, onChange, cloud = false }) {
         const list = cloud ? [...local, ...(catalog.cloud_voices || [])] : local;
         const def = local.find((v) => (v.default_for || []).includes('narrator'));
         const current = value[slot.key] || '';
+        // a saved pick that isn't offered now (a Gemini voice with cloud voices off): shown, so it can be changed
+        const gone = current && !list.some((v) => v.id === current);
         return (
           <div key={slot.key} className="sr-voice-narrator">
             <Select
@@ -112,6 +114,7 @@ export function NarratorVoices({ value, onChange, cloud = false }) {
               options={[
                 { value: '', label: def ? t('voice:narrator.default', 'Default: {{name}}', { name: voiceLabel(def) }) : t('voice:narrator.defaultPlain', 'Default') },
                 ...list.map((v) => ({ value: v.id, label: voiceLabel(v) })),
+                ...(gone ? [{ value: current, label: t('voice:narrator.gone', '{{name}} (not available here now)', { name: current }) }] : []),
               ]}
             />
             <Button
@@ -119,7 +122,7 @@ export function NarratorVoices({ value, onChange, cloud = false }) {
               size="sm"
               variant="secondary"
               loading={hearing === slot.key}
-              disabled={!current && !def}
+              disabled={gone || (!current && !def)}
               onClick={() => hear(slot, current || def.id)}
             >
               {t('voice:narrator.hear', 'Hear it')}
@@ -148,6 +151,8 @@ export function ChronicleVoicePanel({ campaignId }) {
   const [busy, setBusy] = useState(false);
   const [canEdit, setCanEdit] = useState(false);
   const [cloudAvailable, setCloudAvailable] = useState(false);
+  const [canEnableCloud, setCanEnableCloud] = useState(false);
+  const [cloudWas, setCloudWas] = useState(false);
   const [cloud, setCloud] = useState(false);
   useEffect(() => {
     let live = true;
@@ -157,7 +162,9 @@ export function ChronicleVoicePanel({ campaignId }) {
         setDefaults(r.data.settings.defaults);
         setNarrator(narratorOf(r.data.settings));
         setCloudAvailable(!!r.data.cloud_available);
-        setCloud(!!r.data.settings.cloud_voices);
+        setCanEnableCloud(!!r.data.can_enable_cloud);
+        setCloudWas(!!r.data.settings.site_cloud_voices);
+        setCloud(!!r.data.settings.site_cloud_voices);
         setSpeaking({
           max_clip_seconds: r.data.settings.max_clip_seconds || 180,
           allow_phone_stt: r.data.settings.allow_phone_stt !== false,
@@ -169,11 +176,14 @@ export function ChronicleVoicePanel({ campaignId }) {
     };
   }, [api, campaignId]);
   if (!defaults) return null;
+  // only a site admin switches the site's cloud voices on; the Storyteller may still switch them off
+  const sendCloud = cloudAvailable && (canEnableCloud || (cloudWas && !cloud));
   const save = async (e) => {
     e.preventDefault();
     setBusy(true);
-    const r = await api(`/campaigns/${campaignId}/voice-settings`, { method: 'PUT', body: { defaults, ...narrator, ...speaking, ...(cloudAvailable ? { cloud_voices: cloud } : {}) } });
+    const r = await api(`/campaigns/${campaignId}/voice-settings`, { method: 'PUT', body: { defaults, ...narrator, ...speaking, ...(sendCloud ? { site_cloud_voices: cloud } : {}) } });
     setBusy(false);
+    if (r.ok && sendCloud) setCloudWas(cloud);
     if (!r.ok) toast({ tone: 'danger', title: errorText(r.data, t('voice:saveFailed', 'Could not save the voice settings')) });
     else toast({ tone: 'ok', title: t('voice:saved', 'Voice settings saved.') });
   };
@@ -181,7 +191,7 @@ export function ChronicleVoicePanel({ campaignId }) {
     <Panel title={t('voice:chronicle.title', 'Voice')} icon="ear">
       <form className="sr-form" onSubmit={save}>
         <ReadoutDefaults value={defaults} onChange={setDefaults} />
-        {cloudAvailable ? <CloudVoicesChoice checked={cloud} onChange={setCloud} /> : null}
+        {cloudAvailable ? <CloudVoicesChoice checked={cloud} onChange={setCloud} locked={!canEnableCloud && !cloudWas} adminOnly={!canEnableCloud} /> : null}
         <NarratorVoices value={narrator} onChange={setNarrator} cloud={cloudAvailable && cloud} />
         <SpeakingRules value={speaking} onChange={setSpeaking} />
         <div className="sr-form__actions">
@@ -193,16 +203,19 @@ export function ChronicleVoicePanel({ campaignId }) {
   );
 }
 
-/** Chronicle: use cloud voices (Gemini), shown only when the site admin turned them on. */
-export function CloudVoicesChoice({ checked, onChange }) {
+/** Chronicle: use the site's cloud voices (Gemini), shown only when the site admin turned them on.
+ * adminOnly: this viewer may only switch them off; locked: they are off, so nothing to do here. */
+export function CloudVoicesChoice({ checked, onChange, locked = false, adminOnly = false }) {
   return (
     <fieldset className="sr-radio-group" data-testid="cloud-voices-choice">
       <legend>{t('voice:cloud.legend', 'Cloud voices')}</legend>
       <Checkbox
         label={t('voice:cloud.use', 'Use cloud voices (Google Gemini)')}
         checked={!!checked}
+        disabled={locked}
         onChange={(e) => onChange(e.target.checked)}
       />
+      {adminOnly ? <p className="sr-muted sr-small">{t('voice:cloud.adminOnly', 'Only a site admin can turn this on. With a Gemini key of your own (Profile → Account) you can still hear these voices yourself.')}</p> : null}
       <p className="sr-muted sr-small">{t('voice:cloud.hint', 'Lines are spoken by Google’s Gemini voices: the text of each line is sent to Google. If Gemini fails or is busy, the local voices speak that line.')}</p>
     </fieldset>
   );

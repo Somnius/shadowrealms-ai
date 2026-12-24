@@ -74,16 +74,20 @@ class Runner:
             raise Refused("no_fallback", "a cloud line needs a local fallback voice")
         if os.path.exists(self.paths(p["key"])[0]):
             return self._done(p["key"], p["voice"], "gemini")
+        own = c["tier"] == gemini.OWN  # a player's key: not in the site's numbers
         deadline = time.monotonic() + config.GEMINI_TIMEOUT
         try:
             self.make(p["key"], p["text"], lambda part, w: gemini.synth_until(
-                deadline, part, c["name"], c["model"], c["tier"], w))
-            self.stats.success()
+                deadline, part, c["name"], c["model"], c["tier"], w, key=c.get("key")))
+            if not own:
+                self.stats.success()
             return self._done(p["key"], p["voice"], "gemini")
         except Exception as e:  # any cloud failure: the whole line goes to the local voice
             code = e.code if isinstance(e, gemini.CloudError) else "internal"
-            self.stats.error(code, c["model"], c["tier"])
-            log.warning("cloud voice failed (%s, %s); local voice used for this line", code, c["model"])
+            if not own:
+                self.stats.error(code, c["model"], c["tier"])
+            log.warning("cloud voice failed (%s, %s, %s key); local voice used for this line", code, c["model"],
+                        "a player's" if own else "the site's")
         out = self.run_local(dict(fb, text=p["text"]))
         out["cloud_error"] = code
         return out

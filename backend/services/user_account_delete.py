@@ -350,6 +350,9 @@ def delete_player_account_preserving_chats(
                 ),
             )
 
+        if _table_exists(cursor, "user_gemini_keys"):
+            cursor.execute(f"DELETE FROM user_gemini_keys WHERE user_id = {ph}", (target_user_id,))
+
         cursor.execute(
             f"DELETE FROM users WHERE id = {ph}",
             (target_user_id,),

@@ -801,11 +801,12 @@ def recap_tts(campaign_id):
         if chunk >= len(texts):
             return jsonify({"error": "no_such_chunk"}), 400
         rv.ensure_voice_audio_table(cur)
+        rv.ensure_user_gemini_keys_table(cur)
         cur.execute("SELECT voice_settings FROM campaigns WHERE id = %s", (campaign_id,))
         camp = (cur.fetchone() or {}).get("voice_settings")
         user_settings = rv._user_settings(cur, uid)
         tts = _body("storyteller", texts[chunk], recap["lang"], None, user_settings, camp, None)
-        out, status = rv._speech_tts(cur, rv.cloud_voices.apply(tts, rv._cloud_config(), camp), None,
+        out, status = rv._speech_tts(cur, rv.with_cloud(cur, tts, camp, uid), None,
                                      campaign_id, lid)
         conn.commit()
         if status == 200:

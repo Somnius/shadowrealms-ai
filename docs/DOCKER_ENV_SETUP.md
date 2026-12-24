@@ -92,7 +92,7 @@ and recreate the container with `docker compose up -d backend`. See [SECURITY_MO
 
 | Variable | Default | What it does |
 |----------|---------|--------------|
-| `FLASK_SECRET_KEY` | none | Flask secret. Also derives the key that encrypts the AI provider keys stored in the database; changing it makes them unreadable (re-enter them in Admin, Ai System). |
+| `FLASK_SECRET_KEY` | none | Flask secret. Also derives the key that encrypts the AI provider keys stored in the database; changing it makes them unreadable (re-enter them in Admin, Ai System). The same goes for players' own Gemini keys (each player enters theirs again in their profile). |
 | `JWT_SECRET_KEY` | none | Signs access and refresh tokens. Changing it signs everyone out. |
 | `POSTGRES_DB` | `shadowrealms_db` (template) | Database name, used by the `postgresql` service and passed to the backend as `DATABASE_NAME`. |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD` | none | Database credentials. Generate your own ([POSTGRESQL_ENV_SETUP.md](POSTGRESQL_ENV_SETUP.md)). |
@@ -236,7 +236,7 @@ curl -s http://localhost/api/version                  # through nginx
 
 **A changed `.env` value has no effect.** Check that the variable is listed under the backend's `environment:` in `docker-compose.yml`, then `docker compose up -d backend` (not `restart`).
 
-**Secret keys are still the defaults.** Generate new ones with `python3 scripts/generate_secret_key.py`, put them in `.env`, and recreate the backend. Everyone is signed out, and AI provider keys stored in the admin panel must be entered again if `FLASK_SECRET_KEY` changed.
+**Secret keys are still the defaults.** Generate new ones with `python3 scripts/generate_secret_key.py`, put them in `.env`, and recreate the backend. Everyone is signed out, and AI provider keys stored in the admin panel must be entered again if `FLASK_SECRET_KEY` changed, and so must players' own Gemini keys.
 
 **The page at http://localhost/ is blank or old.** Run `./scripts/build-frontend.sh`; nginx serves whatever is in `frontend/build/`.
 

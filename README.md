@@ -74,7 +74,7 @@ ShadowRealms AI is a web app for running World of Darkness chronicles with an AI
 
 ### Voice
 
-All of it runs on your own server, in the optional speech service (Piper and Pocket TTS for the voices; Whisper on the GPU for transcription, and on the native install tinyasr on the CPU first, with Whisper as fallback). Details in [docs/VOICE.md](docs/VOICE.md).
+It runs on your own server, unless Google's Gemini voices are turned on (by a site admin, or by a player with their own key), in the optional speech service (Piper and Pocket TTS for the voices; Whisper on the GPU for transcription, and on the native install tinyasr on the CPU first, with Whisper as fallback). Details in [docs/VOICE.md](docs/VOICE.md).
 
 - **Listen.** The ear in a room's header reads the chat aloud, with the phone's own voices or the server's. A character speaks with a voice of its gender (female, male or neutral, set on its sheet), or a voice its player picks; the Storyteller, actions and dice use the chronicle's narrator voice, in American English, British English or Greek. The chronicle's creator sets what's read by default (Storyteller, in character, out of character, dice) and each player can turn things off, with speed (0.75–2×) and volume.
 - **Read along.** Lines are spoken sentence by sentence, so a long reply starts after its first sentence. The message being read is highlighted and followed, and the bar shows the sentence being said. "Read this" and "Read from here" on any message (long press on a phone), and a catch-up choice when you turn Listen on (last 3, last 10, from where you stopped). Dice are read as one sentence in your language.

@@ -121,15 +121,18 @@ export function playOn(el, url, settings) {
 }
 
 /** Speak a voice preview (settings and chronicle pages): a fixed sentence in voice `voiceId`. */
-export async function previewVoice(api, voiceId, lang) {
-  const key = await awaitJob(api, api('/voice/tts/preview', { method: 'POST', body: { voice_id: voiceId, lang } }));
+/** Plays a voice's sample; resolves to its job (cloud_error: Gemini failed, the local voice spoke).
+ * ownKey: a Gemini sample on the player's own key, not the site's. */
+export async function previewVoice(api, voiceId, lang, { ownKey = false } = {}) {
+  const job = await awaitJobInfo(api, api('/voice/tts/preview', { method: 'POST', body: { voice_id: voiceId, lang, ...(ownKey ? { own_key: true } : {}) } }));
   const el = makeRoomAudio();
-  const url = await fetchAudioUrl(key, preferredFormat(el));
+  const url = await fetchAudioUrl(job.key, preferredFormat(el));
   el.onended = () => {
     URL.revokeObjectURL(url);
     if (el.parentNode) el.parentNode.removeChild(el);
   };
   await playOn(el, url, { rate: 1, volume: 1 });
+  return job;
 }
 
 /**

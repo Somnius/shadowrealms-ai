@@ -11,13 +11,14 @@ Voice (docs/VOICE.md).
   POST    /api/voice/tts/preview {voice_id}       a fixed sample sentence in that voice
   GET     /api/voice/health                       site admin: speech status, queues, VRAM, disk, minutes today, cloud errors
   GET/PUT /api/voice/cloud-settings               site admin: cloud voices (Gemini) off / free / paid, model
+  GET/PUT/DELETE /api/voice/gemini-key            the player's own Gemini key: set or not and its tail, never the key
   GET     /api/voice/translations?campaign_id&location_id&ids=1,2&lang=el
                                                   translations / originals of a room's messages
 """
 
 import json
 import logging
-
+import os
 import re
 import uuid
 
@@ -35,12 +36,13 @@ from database import (
     ensure_campaigns_voice_settings_column,
     ensure_message_translations_table,
     ensure_messages_voice_columns,
+    ensure_user_gemini_keys_table,
     ensure_users_voice_settings_column,
     get_db,
 )
 from routes.messages import room_visible, visible_message
 from services.location_access import user_can_bypass_closed_location
-from services import cloud_voices, speech_client, stt_engine, transcript_check, translation, voice_audio, voice_clips
+from services import cloud_voices, gemini_keys, speech_client, stt_engine, transcript_check, translation, voice_audio, voice_clips
 from services.request_validation import RequestValidationError
 from services.voice_tts import PREVIEW_TEXT, guess_lang, readout_kind, tts_bodies
 from services.voice_settings import (
@@ -67,6 +69,7 @@ def _open():
     cursor = conn.cursor()
     ensure_users_voice_settings_column(cursor)
     ensure_campaigns_voice_settings_column(cursor)
+    ensure_user_gemini_keys_table(cursor)
     conn.commit()
     return conn, cursor
 
@@ -139,13 +142,22 @@ def campaign_voice_settings(campaign_id):
         if row is None:
             return jsonify({"error": "Chronicle not found"}), 404
         current = row.get("voice_settings")
+        is_admin = _is_admin(cursor, user_id)
         if request.method == "PUT":
             if not can_edit:
                 return jsonify({"error": "Only the Storyteller can change this"}), 403
+            if os.getenv("DATABASE_TYPE", "sqlite").lower() == "postgresql":
+                # merged onto the stored settings: two saves at once must not undo each other
+                cursor.execute("SELECT voice_settings FROM campaigns WHERE id = %s FOR UPDATE", (campaign_id,))
+                current = (cursor.fetchone() or {}).get("voice_settings")
+            was_on = normalize_campaign_voice_settings(current)["site_cloud_voices"]
             try:
                 current = validate_campaign_voice_settings(request.get_json(silent=True), current)
             except RequestValidationError as e:
                 return jsonify({"error": e.public_message}), 400
+            if current["site_cloud_voices"] and not was_on and not is_admin:
+                # it spends the site's key; the owner may still switch it off
+                return jsonify({"error": "Only a site admin can turn on cloud voices for a chronicle"}), 403
             cursor.execute(
                 "UPDATE campaigns SET voice_settings = %s WHERE id = %s",
                 (json.dumps(current), campaign_id),
@@ -156,6 +168,7 @@ def campaign_voice_settings(campaign_id):
             "can_edit": can_edit,
             "effective": effective_readout(_user_settings(cursor, user_id), current),
             "cloud_available": _cloud_config()["tier"] != "off",
+            "can_enable_cloud": is_admin,
         }), 200
     except Exception as e:  # noqa: BLE001
         logger.error("chronicle voice settings error: %s", type(e).__name__)
@@ -203,7 +216,7 @@ _SPEECH_DOWN = ({"error": "speech_unavailable"}, 503)
 
 def _job_out(job):
     out = {"job_id": job.get("id"), "state": job.get("status")}
-    for k in ("position", "key", "error"):
+    for k in ("position", "key", "error", "cloud_error"):  # cloud_error: the local voice spoke instead
         if job.get(k) is not None:
             out[k] = job[k]
     return out
@@ -245,13 +258,21 @@ def _set_setting(key, value):
 
 
 def _can_hear_cloud(cursor, user_id):
-    """A Gemini sample costs a call: site admins, and creators of at least one chronicle."""
+    """A Gemini sample on the site's key: site admins, and the creator of a chronicle an admin
+    switched cloud voices on for (they pick its narrator)."""
     if user_id is None:
         return False
     if _is_admin(cursor, user_id):
         return True
-    cursor.execute("SELECT 1 FROM campaigns WHERE created_by = %s LIMIT 1", (user_id,))
-    return cursor.fetchone() is not None
+    cursor.execute("SELECT voice_settings FROM campaigns WHERE created_by = %s", (user_id,))
+    return any(normalize_campaign_voice_settings(r.get("voice_settings"))["site_cloud_voices"]
+               for r in cursor.fetchall())
+
+
+def with_cloud(cursor, body, campaign_settings, user_id):
+    """The /tts body for one line and its listener: the site's Gemini, the listener's own, or local."""
+    return cloud_voices.apply(body, _cloud_config(), campaign_settings,
+                              lambda: gemini_keys.get_key(cursor, user_id))
 
 
 def _cloud_config():
@@ -309,9 +330,15 @@ def voices():
     if status != 200:
         return jsonify({"available": False, "voices": [], "defaults": {}, "cloud_voices": []}), 200
     on = _cloud_config()["tier"] != "off"
+    conn, cursor = _open()
+    try:
+        can_enable = _is_admin(cursor, _uid())
+    finally:
+        conn.close()
     return jsonify({"available": True, "voices": data.get("voices") or [],
                     "defaults": data.get("defaults") or {},
-                    "cloud_voices": (data.get("cloud_voices") or []) if on else []}), 200
+                    "cloud_voices": (data.get("cloud_voices") or []) if on else [],
+                    "can_enable_cloud": can_enable}), 200
 
 
 @voice_bp.route("/voice/tts/jobs", methods=["POST"])
@@ -361,7 +388,7 @@ def create_tts_job():
             return jsonify({"error": "not_spoken"}), 400
         if chunk >= len(bodies):
             return jsonify({"error": "no_such_chunk"}), 400
-        out, status = _speech_tts(cursor, cloud_voices.apply(bodies[chunk], _cloud_config(), camp), mid)
+        out, status = _speech_tts(cursor, with_cloud(cursor, bodies[chunk], camp, user_id), mid)
         conn.commit()
         if status == 200:
             out.update({"chunk": chunk, "chunks": len(bodies), "text": bodies[chunk]["text"]})
@@ -444,10 +471,14 @@ def tts_preview():
         body = {"text": PREVIEW_TEXT[lang], "lang": lang, "voice": vid}
         cfg = _cloud_config()
         if cloud_voices.is_cloud_voice(vid):
-            if cfg["tier"] == "off":
-                return jsonify({"error": "cloud_voices_off"}), 400
-            if _can_hear_cloud(cursor, _uid()):
+            site = cfg["tier"] != "off" and data.get("own_key") is not True and _can_hear_cloud(cursor, _uid())
+            own = None if site else gemini_keys.get_key(cursor, _uid())
+            if site:
                 body["cloud"] = {"tier": cfg["tier"], "model": cfg["model"]}
+            elif own:
+                body["cloud"] = cloud_voices.own_cloud(own)
+            elif cfg["tier"] == "off" or data.get("own_key") is True:
+                return jsonify({"error": "cloud_voices_off"}), 400
             # else: the sample is said by the local voice (the speech service ignores the gemini id)
         out, status = _speech_tts(cursor, body, None)
         conn.commit()
@@ -734,6 +765,54 @@ def cloud_settings():
     keys = (speech.get("cloud") or {}).get("keys") if status == 200 else None
     return jsonify(dict(_cloud_config(), models=list(cloud_voices.MODELS),
                         keys=keys if isinstance(keys, dict) else None)), 200
+
+
+# Google's answers that mean the key itself won't work (a bad key is a 400 there)
+_KEY_REFUSED = ("http_400", "http_401", "http_403")
+
+
+@voice_bp.route("/voice/gemini-key", methods=["GET", "PUT", "DELETE"])
+@jwt_required()
+def my_gemini_key():
+    """Profile → Voice: the player's own Gemini key. PUT {key} asks Google whether it works first;
+    when Google can't be asked the key is kept and `checked` is false."""
+    user_id = _uid()
+    if user_id is None:
+        return jsonify({"error": "Invalid session"}), 401
+    checked = None
+    key = None
+    if request.method == "PUT":
+        body = request.get_json(silent=True)
+        try:
+            key = gemini_keys.clean_key(body.get("key") if isinstance(body, dict) else None)
+        except RequestValidationError as e:
+            return jsonify({"error": e.public_message}), 400
+        try:  # before a database connection is taken: Google may be slow
+            status, res = speech_client.call_json("POST", "/cloud/check", {"key": key})
+        except speech_client.SpeechUnavailable:
+            status, res = 503, {}
+        if status == 200 and res.get("error") in _KEY_REFUSED:
+            return jsonify({"error": "Google did not accept this key", "code": "GEMINI_KEY_REFUSED"}), 400
+        checked = status == 200 and res.get("ok") is True
+    conn, cursor = _open()
+    try:
+        if request.method == "PUT":
+            gemini_keys.set_key(cursor, user_id, key)
+            conn.commit()
+        elif request.method == "DELETE":
+            gemini_keys.delete_key(cursor, user_id)
+            conn.commit()
+        else:
+            key = gemini_keys.get_key(cursor, user_id)
+        out = gemini_keys.status(key)
+        if checked is not None:
+            out["checked"] = checked
+        return jsonify(out), 200
+    except Exception as e:  # noqa: BLE001
+        logger.error("gemini key error: %s", type(e).__name__)
+        return jsonify({"error": "Failed to save the key"}), 500
+    finally:
+        conn.close()
 
 
 @voice_bp.route("/voice/stt-settings", methods=["GET", "PUT"])

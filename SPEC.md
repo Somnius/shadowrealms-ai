@@ -148,7 +148,7 @@ Each statement is meant to be checkable against the running system.
 - Speak: a clip of up to the chronicle's limit (default 3 minutes) is recorded on the phone, sent only on Transcribe, transcribed on the server (Whisper on the GPU; on the native install tinyasr on the CPU first, Whisper as fallback), checked, edited and sent through the normal send path. Phone dictation is an alternative when the chronicle allows it.
 - Clips are kept as Opus for the chronicle's lifetime, playable by whoever may read the message, deleted with the message or the chronicle, and the Storyteller can delete all of a chronicle's clips.
 - Language override: lines are translated ahead of time into each listener's hear-in language, shown with "Show original"; a player can speak one language and send the other, keeping their words as the original.
-- Cloud voices (Gemini) are off unless a site admin turns them on, and then only for chronicles that opt in; any error falls back to the local voice.
+- Cloud voices (Gemini) on the site's key are off unless a site admin turns them on, for the site and for each chronicle. A player can add their own Gemini key for the lines they listen to. Any error falls back to the local voice.
 - TTS audio and clips are reachable only by users who may read the message they belong to.
 
 ### 4.9 Moderation and safety
@@ -181,7 +181,7 @@ Other rules:
 
 - Lines given to the chronicle writer never carry usernames.
 - The Storyteller prompt is marked as private memory never to be quoted; player text and quoted messages are fenced as data, not instructions.
-- A chronicle's chat leaves the server only when a site admin sets a cloud writer or a cloud Storyteller role, or when cloud voices are on and the chronicle opted in; the panels say so.
+- A chronicle's chat leaves the server only when a site admin sets a cloud writer or a cloud Storyteller role, when a site admin turns on cloud voices for it, or when a player listens with their own Gemini key (the lines that player plays, and the next few made ready); the panels say so.
 - Archives of deleted chronicles stay on the server, unreadable through the web server, until an admin deletes them.
 - Rule-book text is readable only through the Storyteller's short quotes; the rule-book API is admin only.
 
@@ -193,7 +193,7 @@ Other rules:
 - Language routing: Greek letters ≥ 30% → Greek; clearly English → English; otherwise the user's interface language, then English. Greek replies are checked for stray scripts.
 - Embeddings: bge-m3 (on the CPU through llama-swap, or `text-embedding-bge-m3` in LM Studio) for every ChromaDB collection (memory and rule books); collections record their embedder and are re-embedded when it changes.
 - Classifier: Laya (a fine-tuned mmBERT on ONNX Runtime, CPU) by default, Jev with a key, or an LLM prompt; returns in-character probability and intent (`dice`, `combat`, `rules_question`, `roleplay`, `general`). Fails open.
-- Voices run in the speech service: Piper and Pocket TTS for speech, faster-whisper on the GPU for transcription (on the native install tinyasr on the CPU first, Whisper as fallback), Laya-words for the transcript check. Gemini cloud voices are opt-in per site and per chronicle and never required.
+- Voices run in the speech service: Piper and Pocket TTS for speech, faster-whisper on the GPU for transcription (on the native install tinyasr on the CPU first, Whisper as fallback), Laya-words for the transcript check. Gemini cloud voices are never required: a site admin turns them on per site and per chronicle, or a player uses their own key.
 - The "AI Storyteller" approval of saved points is a deterministic rule check, not a model call.
 - Nothing in the system requires a cloud service. Local models are the default everywhere.
 
@@ -260,9 +260,9 @@ All under `/api`, JSON, JWT bearer auth unless noted. Rate limits per route are 
 | Rules catalog | `/rules/v5` | catalog, guided |
 | AI | `/ai` | health, llm/status, llm/test (site admins), chat, slash, slash/commands, world-building, memory/:campaign (Storyteller and site admins) |
 | Chronicle so far | `/campaigns/:id/chronicle` | get, chapters, estimate, jobs, exports (.md/.pdf, minutes), edit, settings, session-marks, recap (visit, get, tts); `/chronicle-health`, `/chronicle-archives` |
-| Voice | `/voice`, `/campaigns/:id/voice-*` | settings, voices, tts jobs and audio, preview, clips and stt jobs, translations, translate, health, cloud-settings |
+| Voice | `/voice`, `/campaigns/:id/voice-*` | settings, voices, tts jobs and audio, preview, clips and stt jobs, translations, translate, health, cloud-settings, gemini-key |
 | Rule books (admin) | `/rule-books` | status, delete |
-| Admin | `/admin` | users (edit, reset-password, ban, unban, debug, memberships), characters (list, kill, revive, convert-to-npc, play-status), character-deaths, moderation-log, invites, downtime-requests, campaigns, ai-settings, ai-providers (+test), classifier/test, embeddings (+reembed), lm-studio/models, auth/unlock, auth-events, laya (labels, evaluate, report) |
+| Admin | `/admin` | users (edit, reset-password, ban, unban, debug, memberships), characters (list, kill, revive, play-status), character-deaths, moderation-log, invites, downtime-requests, campaigns, ai-settings, ai-providers (+test), classifier/test, embeddings (+reembed), lm-studio/models, auth/unlock, auth-events, laya (labels, evaluate, report) |
 
 Error bodies are JSON with a stable `code`; 429 carries `retry_after`; 500 never leaks exception text.
 
@@ -281,7 +281,7 @@ Main tables in `backend/init_postgresql_schema.sql` (PostgreSQL):
 | Dice | `dice_rolls`, `dice_roll_templates` |
 | AI | `ai_interactions`, `ai_memory`, `ai_reply_grants`, `ai_busy_marks`, `app_settings`, `laya_labels`, `laya_eval_reports`, `ooc_violations` |
 | Chronicle so far | `chronicle_chapters`, `chronicle_digests`, `chronicle_jobs`, `chronicle_archives`, `chronicle_session_marks`, `chronicle_room_visits` |
-| Voice | `voice_audio`, `voice_clips` |
+| Voice | `voice_audio`, `voice_clips`, `user_gemini_keys` |
 | Moderation | `user_moderation_log` |
 | Legacy | `combat_encounters`, `combat_participants` |
 

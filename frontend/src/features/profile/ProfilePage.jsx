@@ -16,6 +16,7 @@ import { useChronicles } from '../../app/ChroniclesContext';
 import { BringIntoChronicleDialog, isUnassigned } from './BringIntoChronicle';
 import { canBeDomitor, ghoulDomitorId, isGhoul } from '../../characterSheet/v5/ghoul';
 import { VoiceSettingsPanel } from '../voice/VoiceSettings';
+import GeminiKeyPanel from '../voice/GeminiKeyPanel';
 import FallenNote from '../../components/FallenNote';
 import './profile.css';
 
@@ -313,6 +314,7 @@ function AccountSection() {
         </div>
       </Panel>
       <VoiceSettingsPanel />
+      <GeminiKeyPanel />
       <ChangePasswordPanel />
       <SessionsPanel />
     </div>

@@ -828,6 +828,21 @@ def ensure_voice_audio_table(cursor):
 
 
 @once_per_process
+def ensure_user_gemini_keys_table(cursor):
+    """Players' own Gemini keys, encrypted (services.gemini_keys). Not a column on users, so a
+    query that reads whole user rows never carries one."""
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS user_gemini_keys (
+            user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            key_enc TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+
+
+@once_per_process
 def ensure_messages_voice_columns(cursor):
     """messages.source (NULL | 'voice' | 'phone-voice'), clip_id (voice_clips) and clip_ms;
     lang ('en' | 'el', the language of content) and orig_lang (set when the player wrote or spoke
@@ -1657,6 +1672,7 @@ def migrate_db():
                 ensure_campaigns_chronicle_settings_column(cursor)
                 ensure_characters_gender_column(cursor)
                 ensure_voice_audio_table(cursor)
+                ensure_user_gemini_keys_table(cursor)
                 ensure_messages_voice_columns(cursor)
                 ensure_voice_clips_table(cursor)
                 ensure_message_translations_table(cursor)
@@ -2043,6 +2059,7 @@ def migrate_db():
         ensure_chronicle_tables(cursor)
         ensure_characters_gender_column(cursor)
         ensure_voice_audio_table(cursor)
+        ensure_user_gemini_keys_table(cursor)
         ensure_messages_voice_columns(cursor)
         ensure_voice_clips_table(cursor)
         ensure_message_translations_table(cursor)
