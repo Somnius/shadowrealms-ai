@@ -505,6 +505,7 @@
     "moderation": "recent admin actions for audit and follow-up.",
     "security": "unlock an account or address after failed sign-ins; read the login audit (sign-ins, failures, lockouts, logouts).",
     "ai": "local model, global master prompt, model per role, cloud keys, classifier and embeddings.",
+    "backups": "the site’s backups: see the list, download or delete one, and make a new one where the install allows it.",
     "archives": "deleted chronicles: their minutes and full transcripts to download.",
     "characters": "every player character; kill one (the death is written for its owner) or revive it, and the deaths log."
   },

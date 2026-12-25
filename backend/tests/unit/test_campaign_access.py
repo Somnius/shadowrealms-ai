@@ -75,7 +75,8 @@ def api(monkeypatch):
     rag = Rag()
     rag_mod = types.ModuleType("services.rag_service")
     rag_mod.get_rag_service = lambda config=None: rag
-    rag_mod.embed_query = lambda text: None
+    rag_mod.embed_query = lambda text: [0.1]
+    rag_mod.MemoryUnavailableError = type("MemoryUnavailableError", (RuntimeError,), {})
     rag_mod.QUERY_EMBED_TIMEOUT_SEC = 5
     emb_mod = types.ModuleType("services.embedding_service")
     emb_mod.create_embedding_service = lambda config: None
@@ -143,6 +144,57 @@ def test_only_member_helpers_read_the_memory_and_none_writes_it(api, route, body
     api.raw.execute("INSERT INTO campaign_players (campaign_id, user_id) VALUES (10, ?)", (HELPER,))
     assert api("POST", url, HELPER, body).status_code == 200
     assert api("POST", world, HELPER, {"a": 1}).status_code == 403
+
+
+@pytest.mark.parametrize("route,body", MEMORY_READS)
+def test_a_dead_embedder_is_not_an_empty_search(api, monkeypatch, route, body):
+    asked = []
+    monkeypatch.setattr(api.campaigns, "embed_query", lambda text: asked.append(text))
+    res = api("POST", f"/api/campaigns/10/{route}", ST, body)
+    assert res.status_code == 503 and "memory is not available" in res.get_json()["error"]
+    assert asked == ["traitor"] and api.rag.calls == []
+
+
+@pytest.mark.parametrize("route,body", MEMORY_READS)
+def test_the_question_is_embedded_once_and_a_hung_memory_is_asked_once(api, monkeypatch, route, body):
+    embedded, seen = [], []
+    monkeypatch.setattr(api.campaigns, "embed_query", lambda text: embedded.append(text) or [0.5])
+
+    def ok(*args, **kw):
+        seen.append(kw)
+        return {} if route == "context" else []
+
+    name = "get_campaign_context" if route == "context" else "retrieve_memories"
+    monkeypatch.setattr(api.rag, name, ok, raising=False)
+    assert api("POST", f"/api/campaigns/10/{route}", ST, body).status_code == 200
+    assert embedded == ["traitor"]
+    assert seen and all(kw == {"query_embedding": [0.5], "strict": True} for kw in seen)
+
+    def hung(*args, **kw):
+        seen.append(kw)
+        raise api.campaigns.MemoryUnavailableError("timed out")
+
+    seen.clear()
+    monkeypatch.setattr(api.rag, name, hung)
+    assert api("POST", f"/api/campaigns/10/{route}", ST, body).status_code == 503
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("route,body", MEMORY_WRITES)
+def test_what_could_not_be_stored_is_not_answered_with_200(api, monkeypatch, route, body):
+    name = "store_world_data" if route == "world" else "store_interaction"
+    monkeypatch.setattr(api.rag, name, lambda *a, **k: None, raising=False)
+    res = api("POST", f"/api/campaigns/10/{route}", ST, body)
+    assert res.status_code == 503 and "not saved" in res.get_json()["error"]
+
+
+@pytest.mark.parametrize("route,body", MEMORY_READS + MEMORY_WRITES)
+def test_no_connection_to_the_memory_is_a_503(api, monkeypatch, route, body):
+    def refuse():
+        raise api.campaigns.MemoryUnavailableError("refused")
+
+    monkeypatch.setattr(api.campaigns, "get_rag_service", refuse)
+    assert api("POST", f"/api/campaigns/10/{route}", ST, body).status_code == 503
 
 
 @pytest.mark.parametrize("extra", [{"memory_type": "everything"}, {"limit": 1000}, {"limit": 0}, {"limit": "5"},
@@ -348,3 +400,41 @@ def test_head_on_the_event_stream_takes_no_slot(api):
     for _ in range(5):
         assert app.test_client().head("/api/campaigns/10/events?ticket=x").status_code == 200
     assert events.SLOTS.active == before
+
+
+def test_storing_an_entry_waits_less_than_nginx(api, monkeypatch):
+    waits = []
+
+    class Limit:
+        def __init__(self, seconds):
+            self.seconds = seconds
+
+        def __enter__(self):
+            waits.append(self.seconds)
+
+        def __exit__(self, *exc):
+            waits.append("done")
+
+    monkeypatch.setattr(api.campaigns, "embedding_timeout", Limit)
+    monkeypatch.setattr(api.rag, "store_world_data", lambda *a: waits.append("stored") or "id1", raising=False)
+    monkeypatch.setattr(api.rag, "store_interaction", lambda *a: waits.append("stored") or "id2", raising=False)
+    assert api("POST", "/api/campaigns/10/world", ST, {"a": 1}).status_code == 200
+    assert api("POST", "/api/campaigns/10/interaction", ST, {"prompt": "a", "response": "b"}).status_code == 200
+    assert waits == [30, "stored", "done"] * 2
+
+
+@pytest.mark.parametrize("bad", [{"interaction_type": {"a": 1}}, {"interaction_type": []}, {"prompt": 5}])
+def test_an_interaction_that_can_never_be_stored_is_a_400(api, bad):
+    body = {"prompt": "a", "response": "b", **bad}
+    assert api("POST", "/api/campaigns/10/interaction", ST, body).status_code == 400
+    assert api.rag.calls == []
+
+
+def test_context_is_searched_once_and_handed_to_the_prompt(api, monkeypatch):
+    found, seen = {"world": ["x"]}, []
+    monkeypatch.setattr(api.campaigns, "embed_query", lambda text: [0.5])
+    monkeypatch.setattr(api.rag, "get_campaign_context", lambda *a, **k: found, raising=False)
+    monkeypatch.setattr(api.rag, "augment_prompt", lambda *a, **k: seen.append(k.get("context")) or "p", raising=False)
+    body = dict(next(b for r, b in MEMORY_READS if r == "context"))
+    assert api("POST", "/api/campaigns/10/context", ST, body).status_code == 200
+    assert len(seen) == 1 and seen[0] is found

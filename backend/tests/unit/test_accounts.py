@@ -68,8 +68,22 @@ def test_bad_emails(bad):
         clean_email(bad)
 
 
+HIDDEN = ["\u200b", "\u00ad", "\u2060", "\u200f", "\u202e", "\ufeff", "\u0000", "\u0001", "\u007f", "\u034f",
+          "\u115f", "\u3164", "\uffa0", "\u2800", "\ufe0f", "\U000e0100", "\U000e0041", "\ud800", "\ue000"]
+
+
+@pytest.mark.parametrize("char", HIDDEN)
+def test_characters_that_do_not_show_are_refused(char):
+    for name in ("dtadmin" + char, char + "dtadmin", "dt" + char + "admin", char * 3):
+        with pytest.raises(AccountFieldError):
+            clean_username(name)
+    with pytest.raises(AccountFieldError):
+        clean_email(f"a{char}b@example.org")
+
+
 def test_good_names_are_stripped():
-    assert clean_username(" Μαρία ") == "Μαρία"
+    for name in ("Μαρία", "Дмитрий", "José", "王小明", "x_-.1"):
+        assert clean_username(f" {name} ") == name
     assert clean_email(" a@b.gr ") == "a@b.gr"
 
 
@@ -200,6 +214,54 @@ def test_final_sigma_is_the_same_name(api, url, uid):
         assert api.call("PUT", url, uid, {"username": name}).status_code == 409, name
 
 
+LOOKALIKES = [
+    ("dtadmin", "dt\u0430dmin"),             # Cyrillic a
+    ("dtadmin", "dtadmi\u03b7"),             # Greek eta
+    ("DTAdmin", "d\u03c4\u03b1dm\u03b9n"),       # Greek tau, alpha, iota; other letter case
+    ("dtadmin", "\uff44\uff54\uff41\uff44\uff4d\uff49\uff4e"),  # full-width
+    ("dtadmin", "\U0001d41dtadmin"),          # mathematical bold d
+    ("dtadmin\u200b", "dtadmin"),            # an account from before the rule
+    ("Anna", "\u0391\u039d\u039d\u0391"),       # ANNA in Greek capitals
+    ("\u0391\u039d\u039d\u0391", "anna"),       # and the other way round
+    ("\u03bd\u03af\u03ba\u03b7", "N\u00cdKH"),     # νίκη, its capitals in Latin letters
+    ("Mike", "\u041c\u0456\u043a\u0435"),       # Cyrillic
+    ("Yannis", "\u04aeannis"),               # Cyrillic straight U
+    ("vasilis", "\u0475asilis"),             # Cyrillic izhitsa
+    ("bob", "\u042cob"),                     # Cyrillic soft sign
+    ("\u0393\u03b9\u03ce\u03c1\u03b3\u03bf\u03c2", "\u0413\u03b9\u03ce\u03c1\u03b3\u03bf\u03c2"),  # Γιώργος, Cyrillic Ge
+    ("\u03a0\u03b1\u03cd\u03bb\u03bf\u03c2", "\u041f\u03b1\u03cd\u03bb\u03bf\u03c2"),  # Παύλος, Cyrillic Pe
+    ("\u03a6\u03af\u03bb\u03b9\u03c0\u03c0\u03bf\u03c2", "\u0424\u03af\u03bb\u03b9\u03c0\u03c0\u03bf\u03c2"),  # Φίλιππος, Cyrillic Ef
+]
+
+
+@pytest.mark.parametrize("url,uid", [("/users/3", 3), ("/admin/users/3", 1)])
+@pytest.mark.parametrize("theirs,mine", LOOKALIKES)
+def test_a_look_alike_name_is_taken(api, url, uid, theirs, mine):
+    api.sql("UPDATE users SET username = ? WHERE id = 4", (theirs,))
+    r = api.call("PUT", url, uid, {"username": mine})
+    assert (r.status_code, r.get_json()["code"]) == (409, "USERNAME_TAKEN")
+    assert api.sql("SELECT username FROM users WHERE id = 3") == [("alice",)]
+
+
+def test_names_in_another_alphabet_stay_free(api):
+    api.sql("UPDATE users SET username = 'Νίκος' WHERE id = 4")
+    for name in ("Νίκη", "Ελένη", "Κατερίνα", "Дмитрий", "Иван", "ΑΝΝΑ", "Nikos", "Маша"):
+        assert api.call("PUT", "/users/3", 3, {"username": name}).status_code == 200, name
+
+
+@pytest.mark.parametrize("url,uid", [("/users/3", 3), ("/admin/users/3", 1)])
+def test_an_old_name_with_hidden_characters_still_works(api, url, uid):
+    old = "alice\u200b"
+    api.sql("UPDATE users SET username = ? WHERE id = 3", (old,))
+    assert api.login(old).status_code == 200
+    body = {"username": old, "email": "new@example.org"}
+    assert api.call("PUT", url, uid, body).status_code == 200
+    assert api.call("PUT", "/users/me", 3, {"player_avatar_url": PNG}).status_code == 200
+    assert api.sql("SELECT username, email, player_avatar_url FROM users WHERE id = 3") == [(old, "new@example.org", PNG)]
+    # its own look-alike is not somebody else's name
+    assert api.call("PUT", url, uid, {"username": "alice"}).status_code == 200
+
+
 def test_registration_refuses_a_name_that_shares_lockout_counters(api, monkeypatch):
     from routes import auth
 
@@ -207,11 +269,14 @@ def test_registration_refuses_a_name_that_shares_lockout_counters(api, monkeypat
     monkeypatch.setattr(auth, "claim_invite_code", lambda code: "player")
     monkeypatch.setattr(auth, "release_invite_code", released.append)
     api.sql("UPDATE users SET username = 'νικος' WHERE id = 4")
-    for name, email in (("ΝΙΚΟΣ", "new@example.org"), ("newname", "BOB@example.org")):
+    for name, email in (("ΝΙΚΟΣ", "new@example.org"), ("newname", "BOB@example.org"), ("\u0430dmin", "new@example.org")):
         r = api.call("POST", "/auth/register", None, {
             "username": name, "email": email, "password": "violet crow at noon", "invite_code": "code"})
         assert (r.status_code, r.get_json()["code"]) == (400, "ALREADY_REGISTERED")
-    assert released == ["code", "code"]
+    assert released == ["code"] * 3
+    for name, email in (("admin\u200b", "new@example.org"), ("new\x00name", "new@example.org"), ("newname", "n\x00@example.org")):
+        assert api.call("POST", "/auth/register", None, {
+            "username": name, "email": email, "password": "violet crow at noon", "invite_code": "code"}).status_code == 400
     assert api.sql("SELECT COUNT(*) FROM users") == [(4,)]
 
 
@@ -343,3 +408,9 @@ def test_an_admin_cannot_ban_their_own_account(api):
     r = api.call("POST", "/admin/users/1/ban", 1, {"ban_type": "permanent"})
     assert r.status_code == 400
     assert api.sql("SELECT is_active FROM users WHERE id = 1") == [(1,)]
+
+
+def test_a_nul_at_login_is_a_wrong_login(api):
+    for creds in ({"username": "ali\x00ce", "password": "pw"}, {"username": "alice", "password": "p\x00w"}):
+        r = api.call("POST", "/auth/login", None, creds)
+        assert (r.status_code, r.get_json()["code"]) == (401, "INVALID_CREDENTIALS")

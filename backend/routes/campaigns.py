@@ -14,7 +14,12 @@ from services.rules_edition import V5, edition_of, normalize_rules_edition, vali
 from services.creation_settings import normalize_creation_settings, validate_creation_settings
 from services.v5_catalog import book_ids
 from services.request_validation import RequestValidationError
-from services.rag_service import QUERY_EMBED_TIMEOUT_SEC, get_rag_service as shared_rag_service
+from services.rag_service import (
+    QUERY_EMBED_TIMEOUT_SEC,
+    MemoryUnavailableError,
+    embed_query,
+    get_rag_service as shared_rag_service,
+)
 from services.embedding_service import create_embedding_service, embedding_timeout
 from database import (
     ensure_campaigns_creation_settings_column,
@@ -105,8 +110,15 @@ def get_rag_service():
     return shared_rag_service()
 
 
+# Storing one entry through the API: under nginx's 90 s, so a hung embedder is a 503 and not a 504
+STORE_EMBED_TIMEOUT_SEC = 30
 MEMORY_SEARCH_TYPES = ('campaigns', 'characters', 'world', 'sessions', 'rules', 'messages')
 MEMORY_SEARCH_MAX = 20
+
+
+def _memory_unavailable(what):
+    """ChromaDB or the embedder doesn't answer: say so, not "nothing found" or "saved"."""
+    return jsonify({'error': f'The AI memory is not available right now, {what}. Please try again later.'}), 503
 
 
 def _memory_access_error(cursor, user_id, campaign_id, write=False):
@@ -1183,18 +1195,24 @@ def update_world_data(campaign_id):
             conn.close()
             return denied
         
-        # Store world data in RAG
-        rag_service = get_rag_service()
-        memory_id = rag_service.store_world_data(campaign_id, data)
-        
         cursor.close()
         conn.close()
+        
+        # Store world data in RAG
+        rag_service = get_rag_service()
+        with embedding_timeout(STORE_EMBED_TIMEOUT_SEC):
+            memory_id = rag_service.store_world_data(campaign_id, data)
+        if memory_id is None:
+            return _memory_unavailable('the world data was not saved')
         
         return jsonify({
             'message': 'World data updated successfully',
             'memory_id': memory_id
         }), 200
         
+    except MemoryUnavailableError as e:
+        logger.error(f"World data not stored: {e}")
+        return _memory_unavailable('the world data was not saved')
     except Exception as e:
         logger.error(f"Error updating world data: {e}")
         return jsonify({'error': 'Failed to update world data'}), 500
@@ -1228,23 +1246,28 @@ def search_campaign_memory(campaign_id):
             conn.close()
             return denied
         
-        # Search using RAG
+        cursor.close()
+        conn.close()
+        
+        # Search using RAG (the query embedded once for every type)
         rag_service = get_rag_service()
+        emb = embed_query(query)
+        if emb is None:
+            return _memory_unavailable('the search could not run')
         
         if memory_type == 'all':
             # Search all memory types
             results = {}
             for mem_type in ['campaigns', 'characters', 'world', 'sessions', 'rules']:
-                memories = rag_service.retrieve_memories(query, mem_type, campaign_id, limit)
+                memories = rag_service.retrieve_memories(query, mem_type, campaign_id, limit,
+                                                         query_embedding=emb, strict=True)
                 if memories:
                     results[mem_type] = memories
         else:
             # Search specific memory type
-            memories = rag_service.retrieve_memories(query, memory_type, campaign_id, limit)
+            memories = rag_service.retrieve_memories(query, memory_type, campaign_id, limit,
+                                                     query_embedding=emb, strict=True)
             results = {memory_type: memories}
-        
-        cursor.close()
-        conn.close()
         
         return jsonify({
             'query': query,
@@ -1252,6 +1275,9 @@ def search_campaign_memory(campaign_id):
             'total_results': sum(len(memories) for memories in results.values())
         }), 200
         
+    except MemoryUnavailableError as e:
+        logger.error(f"Campaign memory search failed: {e}")
+        return _memory_unavailable('the search could not run')
     except Exception as e:
         logger.error(f"Error searching campaign memory: {e}")
         return jsonify({'error': 'Failed to search campaign memory'}), 500
@@ -1276,26 +1302,29 @@ def get_campaign_context(campaign_id):
             conn.close()
             return denied
         
+        cursor.close()
+        conn.close()
+        
         # Get context from RAG (the query embedded once for every search)
-        from services.rag_service import embed_query
-
         rag_service = get_rag_service()
         emb = embed_query(query) if query else None
-        context = rag_service.get_campaign_context(campaign_id, query, query_embedding=emb)
+        if query and emb is None:
+            return _memory_unavailable('the context could not be read')
+        context = rag_service.get_campaign_context(campaign_id, query, query_embedding=emb, strict=True)
         
         # Augment prompt if provided. No rule book text here: the Storyteller can call
         # this, and the rule-book API is admin-only (docs/SECURITY_MODEL.md).
         if query:
             augmented_prompt = rag_service.augment_prompt(
-                query, campaign_id, user_id, include_rule_books=False, query_embedding=emb
+                query, campaign_id, user_id, include_rule_books=False, query_embedding=emb, context=context
             )
             context['augmented_prompt'] = augmented_prompt
         
-        cursor.close()
-        conn.close()
-        
         return jsonify({'context': context}), 200
         
+    except MemoryUnavailableError as e:
+        logger.error(f"Campaign context not read: {e}")
+        return _memory_unavailable('the context could not be read')
     except Exception as e:
         logger.error(f"Error getting campaign context: {e}")
         return jsonify({'error': 'Failed to get campaign context'}), 500
@@ -1314,6 +1343,8 @@ def store_interaction(campaign_id):
         
         if not prompt or not response:
             return jsonify({'error': 'Prompt and response are required'}), 400
+        if not all(isinstance(x, str) for x in (prompt, response, interaction_type)):
+            return jsonify({'error': 'prompt, response and interaction_type must be strings'}), 400
         
         # Verify user has access to campaign
         conn = get_db()
@@ -1325,18 +1356,24 @@ def store_interaction(campaign_id):
             conn.close()
             return denied
         
-        # Store interaction in RAG
-        rag_service = get_rag_service()
-        memory_id = rag_service.store_interaction(prompt, response, campaign_id, user_id, interaction_type)
-        
         cursor.close()
         conn.close()
+        
+        # Store interaction in RAG
+        rag_service = get_rag_service()
+        with embedding_timeout(STORE_EMBED_TIMEOUT_SEC):
+            memory_id = rag_service.store_interaction(prompt, response, campaign_id, user_id, interaction_type)
+        if memory_id is None:
+            return _memory_unavailable('the interaction was not saved')
         
         return jsonify({
             'message': 'Interaction stored successfully',
             'memory_id': memory_id
         }), 200
         
+    except MemoryUnavailableError as e:
+        logger.error(f"Interaction not stored: {e}")
+        return _memory_unavailable('the interaction was not saved')
     except Exception as e:
         logger.error(f"Error storing interaction: {e}")
         return jsonify({'error': 'Failed to store interaction'}), 500

@@ -25,7 +25,7 @@ export function makeRoomAudio() {
 }
 
 /** A 0.05 s silent WAV, played inside the ear tap so later play() calls are allowed on iOS. */
-export const SILENT_CLIP = (() => {
+const SILENT_WAV = (() => {
   const n = 400; // 8 kHz, 8-bit mono
   const bytes = [];
   const str = (s) => [...s].forEach((c) => bytes.push(c.charCodeAt(0)));
@@ -34,19 +34,28 @@ export const SILENT_CLIP = (() => {
   str('RIFF'); u32(36 + n); str('WAVE'); str('fmt '); u32(16); u16(1); u16(1); u32(8000); u32(8000); u16(1); u16(8);
   str('data'); u32(n);
   for (let i = 0; i < n; i += 1) bytes.push(128);
-  const b64 = typeof btoa === 'function' ? btoa(String.fromCharCode(...bytes)) : '';
-  return `data:audio/wav;base64,${b64}`;
+  return new Uint8Array(bytes);
 })();
 
-/** Call inside a user gesture: plays the silent clip on the room's element (unlocks it on iOS). */
+/**
+ * Call inside a user gesture: plays the silent clip on the room's element (unlocks it on iOS).
+ * A blob: URL, because the page's CSP (media-src 'self' blob:) blocks data: ones. Everything up to
+ * play() is synchronous, or the tap no longer counts. Not while a line is being read (its handlers
+ * are set): that element is unlocked already, and the line would take the clip's end for its own.
+ */
 export function unlockRoomAudio(el) {
-  if (!el) return;
+  if (!el || el.onended) return;
+  let url = null;
+  const release = () => url && URL.revokeObjectURL(url);
   try {
-    el.src = SILENT_CLIP;
+    url = URL.createObjectURL(new Blob([SILENT_WAV], { type: 'audio/wav' }));
+    el.src = url;
     const p = el.play();
-    if (p && p.catch) p.catch(() => {});
+    // settled: the clip is loaded and playing, or was refused or replaced by a line
+    if (p && p.then) p.then(release, release);
+    else setTimeout(release, 1000);
   } catch {
-    /* not supported here */
+    release(); // not supported here
   }
 }
 
@@ -191,6 +200,10 @@ export function serverEngine({ api, getAudio, getSettings, fallback, onFallback 
       const finish = () => {
         if (finished) return;
         finished = true;
+        if (el) {
+          el.onended = null;
+          el.onerror = null;
+        }
         release(item.id);
         done();
       };

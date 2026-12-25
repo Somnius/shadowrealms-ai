@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Storyteller replies that reach the length limit end at the last complete sentence, without half a roll tag or an open quote. The Storyteller is also told how many words fit, so fewer replies get there.
+- Updating the chronicle no longer fails after 60 seconds when the model server is busy, still loading the model or sends its answer in one piece: it waits up to 300 seconds (`CHRONICLE_IDLE_TIMEOUT_S`).
+- A room or character called "The ..." (or "Στο ...", "Behind ...") no longer breaks the translation of lines that start with that word. When a message can't be translated, it stops after two tries and the original is read out.
+- Usernames and emails can't contain invisible characters, and a name that only looks like someone else's (Greek, Cyrillic or full-width letters in place of Latin ones) counts as taken. Existing accounts keep working.
+- The Storyteller can read Greek world, campaign, character and session memory: it was stored as `\uXXXX` codes. Entries stored earlier are made readable when they are used.
+- Very long messages (mostly Greek ones over about 6,000 characters) are no longer left out of the AI memory.
+- The memory search, context, world and interaction routes answer 503 when the embedder or ChromaDB doesn't answer, instead of an empty result, a 200 or a 90-second wait. A Storyteller reply stops asking a hung ChromaDB at the first timeout.
+- The transcript check leaves words alone that speech recognition was already sure of.
+- Creating a character says at the start of the page when you already have a locked character in another chronicle, instead of refusing the finished sheet.
+- The "Your V5 roll" panel no longer shows the result while the dice are still rolling.
+- The header of the character forges is opaque, so the sheet's text no longer shows through it.
+- Contested rolls follow the same room rules as other rolls: not in a closed room, and not during a temporary ban.
+- A NUL character in a message, username, email or login is refused with a clear error instead of a server error.
+- A narrator voice that doesn't exist is refused when a chronicle's voice settings are saved.
+- Turning on Listen no longer causes a blocked-audio error: the silent sound that unlocks playback loads now.
+- The version badge in the footer can be used with the keyboard, and the admin Overview describes the Backups tab.
+- Markdown downloads of the chronicle no longer send the charset twice.
 - Docker: the first start with autostart off (`SR_RESTART=no`) got stuck, because the backend started before PostgreSQL had finished creating the database and nothing started it again. It waits for the database now.
 - Docker: `./site.sh stop` no longer waits 10 seconds for the monitor.
 - Docker: a restore also removes the old ChromaDB folder when it belongs to root.

@@ -62,6 +62,28 @@ def test_suspension_for():
     assert suspension_for(OneRow(row), None) is None
 
 
+def test_a_nul_character_is_a_bad_request(monkeypatch):
+    pytest.importorskip("psycopg2")
+    from flask import Flask
+    from flask_jwt_extended import JWTManager, create_access_token
+
+    from routes import messages
+
+    def no_db():
+        raise AssertionError("refused before the database")
+
+    monkeypatch.setattr(messages, "get_db", no_db)
+    app = Flask(__name__)
+    app.config.update(JWT_SECRET_KEY="unit-test-secret-key-of-enough-length", TESTING=True)
+    JWTManager(app)
+    app.register_blueprint(messages.messages_bp, url_prefix="/api")
+    with app.app_context():
+        headers = {"Authorization": f"Bearer {create_access_token(identity='3')}"}
+    for body in ({"content": "x\x00y"}, {"content": "Hello", "original": {"text": "Γεια\x00", "lang": "el"}}):
+        r = app.test_client().post("/api/campaigns/1/locations/1", json=body, headers=headers)
+        assert r.status_code == 400, r.get_json()
+
+
 # --- against a real PostgreSQL ----------------------------------------------------------------
 
 PG_DSN = os.environ.get("SRAI_TEST_PG_DSN")

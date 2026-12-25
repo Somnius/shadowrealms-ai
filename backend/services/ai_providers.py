@@ -6,6 +6,8 @@ params:   {"model": str, "max_tokens": int, "temperature": float, "timeout": int
 
 Providers raise ProviderError on any failure (HTTP error, timeout, empty answer, refusal),
 so the caller (services/ai_roles.py) can fall back to the next provider in the chain.
+An answer the provider stopped at the token limit is no failure: it comes back as a CutText (a str),
+and the Storyteller ends it at the last complete sentence (trim_cut_reply).
 
 - lm_studio: LM Studio's OpenAI-compatible /v1/chat/completions (local, default).
   Sends reasoning_effort when set (Qwen3.5 needs "none" or it spends the budget thinking).
@@ -67,6 +69,78 @@ class ProviderError(Exception):
 
 class Cancelled(ProviderError):
     """The caller's on_token callback asked to stop; the stream was closed."""
+
+
+class CutText(str):
+    """An answer the provider stopped at max_tokens. A plain str to every caller; only the Storyteller
+    looks at the type and trims it, so answers that are parsed (JSON, labels) are never changed."""
+
+
+# The end of a sentence: its mark and any closing quotes or markdown, or a whole roll tag.
+_SENTENCE_END = re.compile(
+    r"(?:(?P<mark>[.!?…;\u037e]+)[\"'”’»)*_]*(?=\s|$)"
+    r"|\[\[?\s*(?P<label>[^\[\]\n:]{1,12}):[^\[\]\n]{1,240}\]\]?[\"'”’»)*_]*)")
+# A roll tag (or other bracket) that was opened and never closed.
+_OPEN_BRACKET = re.compile(r"\[\[?[^\[\]\n]*$")
+_ROLL_LABELS = {"roll", "dice", "ρίψη", "ριψη", "ρίξη", "ριξη", "ζαριά", "ζαρια"}  # as in dice_pools
+_ABBREVIATIONS = {"mr", "mrs", "ms", "dr", "st", "prof", "vs", "etc", "fr", "lt", "sgt", "cpt", "capt", "col", "gen",
+                  "det", "insp", "rev", "sr", "jr", "ave",
+                  "κα", "κος", "δρ", "κλπ", "αγ", "λεωφ", "αρ", "βλ", "σελ", "καθ", "πλ"}
+_CLOSING = {"“": "”", "«": "»"}
+
+
+def _is_sentence_end(text: str, m: "re.Match[str]", greek: bool) -> bool:
+    mark = m.group("mark")
+    if not mark and m.group("label").strip().lower() in _ROLL_LABELS:
+        return True  # a whole roll tag is kept whatever follows it, or the player gets no roll
+    if mark and not mark.strip(";") and not greek:
+        return False  # ";" asks a question only in Greek
+    if mark == ".":
+        before = text[max(0, m.start() - 20):m.start()]
+        word = re.search(r"\w*$", before).group()
+        # "Mr.", "κ.", "π.χ." and the number of a list item end no sentence
+        if word.lower() in _ABBREVIATIONS or (len(word) == 1 and word.isalpha() and word != "I"):
+            return False
+        if re.search(r"(?:^|\n)\s*\d+$", before):
+            return False
+        if word.lower() == "no" and re.match(r"\s*\d", text[m.end():]):
+            return False  # "No. 5"
+    gap = re.match(r"\s*", text[m.end():]).group()
+    if "\n" in gap:
+        return True
+    # 'wait… and', '"Who are you?" he asks': the sentence goes on
+    return not text[m.end():].lstrip(" \t\u00a0—–-")[:1].islower()
+
+
+def _close_open_marks(text: str) -> str:
+    """Close the quotes and the markdown emphasis the cut left open in the last paragraph."""
+    para = text[text.rfind("\n") + 1:]
+    still_open: List[str] = []
+    for m in re.finditer(r"\*\*|[*\"“”«»]", para):
+        c = m.group()
+        if c == "*" and not para[:m.start()][-1:].strip() and not para[m.end():][:1].strip():
+            continue  # a bullet or a "* * *" break
+        if c in _CLOSING:
+            still_open.append(_CLOSING[c])
+        elif c in still_open:
+            del still_open[len(still_open) - 1 - still_open[::-1].index(c)]
+        elif c in ("*", "**", '"'):
+            still_open.append(c)
+    return text + "".join(reversed(still_open))
+
+
+def trim_cut_reply(text: str) -> str:
+    """A reply cut at the token limit, ended at its last complete sentence. Never empty, and never with
+    half a roll tag: with no complete sentence it ends at the last whole word and "…"."""
+    text = str(text).rstrip()
+    body = _OPEN_BRACKET.sub("", text).rstrip()
+    greek = len(re.findall(r"[\u0370-\u03ff\u1f00-\u1fff]", body)) > len(re.findall(r"[A-Za-z]", body))
+    ends = [m.end() for m in _SENTENCE_END.finditer(body) if _is_sentence_end(body, m, greek)]
+    if ends:
+        return _close_open_marks(body[:ends[-1]])
+    if body == text and re.search(r"\s", body):
+        body = body[:re.search(r"\s+\S*$", body).start()]  # the last word may be half a word
+    return _close_open_marks(body.rstrip(" \t\n,;:.…—–-\"“«*(") + "…")
 
 
 def _post(url: str, payload: dict, headers: dict, timeout: float) -> requests.Response:
@@ -166,12 +240,13 @@ class LMStudioProvider(Provider):
         if r.status_code != 200:
             raise ProviderError(f"LM Studio {_short(r)}")
         try:
-            text = r.json()["choices"][0]["message"].get("content") or ""
+            choice = r.json()["choices"][0]
+            text = choice["message"].get("content") or ""
         except (ValueError, KeyError, IndexError, TypeError) as e:
             raise ProviderError(f"LM Studio: unexpected response ({e})") from e
         if not text.strip():
             raise ProviderError("LM Studio returned empty content (reasoning model without reasoning_effort=none?)")
-        return text
+        return CutText(text) if choice.get("finish_reason") == "length" else text
 
     def _stream(self, payload, headers, params):
         """Server-sent chunks of /v1/chat/completions; see the module docstring."""
@@ -252,12 +327,13 @@ class OllamaProvider(Provider):
         if r.status_code != 200:
             raise ProviderError(f"Ollama {_short(r)}")
         try:
-            text = (r.json().get("message") or {}).get("content") or ""
+            body = r.json()
+            text = (body.get("message") or {}).get("content") or ""
         except ValueError as e:
             raise ProviderError(f"Ollama: unexpected response ({e})") from e
         if not text.strip():
             raise ProviderError("Ollama returned empty content")
-        return text
+        return CutText(text) if body.get("done_reason") == "length" else text
 
 
 class AnthropicProvider(Provider):
@@ -324,7 +400,9 @@ class AnthropicProvider(Provider):
         text = "".join(b.get("text", "") for b in body.get("content") or [] if b.get("type") == "text")
         if not text.strip():
             raise ProviderError(f"Anthropic returned no text (stop_reason={body.get('stop_reason')})")
-        return text
+        # the second one: the context window filled up before max_tokens
+        cut = body.get("stop_reason") in ("max_tokens", "model_context_window_exceeded")
+        return CutText(text) if cut else text
 
 
 class OpenAIProvider(Provider):
@@ -368,4 +446,4 @@ class OpenAIProvider(Provider):
             raise ProviderError(f"OpenAI: unexpected response ({e})") from e
         if not text.strip():
             raise ProviderError(f"OpenAI returned no text (finish_reason={choice.get('finish_reason')})")
-        return text
+        return CutText(text) if choice.get("finish_reason") == "length" else text

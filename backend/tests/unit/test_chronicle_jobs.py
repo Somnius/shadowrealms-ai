@@ -608,3 +608,42 @@ def test_claim_leaves_a_job_another_worker_holds(monkeypatch):
     monkeypatch.setattr(cj, "_try_lock", lambda cur, cid: True)  # the writer is gone: play comes first
     assert cj.claim(conn) is None
     assert cj.get_job(cur, 10, jid)["status"] == "waiting"
+
+
+def test_the_writer_waits_long_enough_for_an_answer_in_one_piece(monkeypatch):
+    seen = []
+
+    class Watch(FakeModel):
+        def __call__(self, role, messages, params, **kw):
+            seen.append(params["stream_idle_timeout"])
+            return super().__call__(role, messages, params, **kw)
+
+    monkeypatch.delenv("CHRONICLE_IDLE_TIMEOUT_S", raising=False)
+    _raw, conn = setup("el", 1)
+    assert run(conn, Watch())[0] == "done"
+    assert set(seen) == {300.0}
+    for value, want in (("240", 240.0), ("0", 10.0), ("soon", 300.0)):
+        monkeypatch.setenv("CHRONICLE_IDLE_TIMEOUT_S", value)
+        assert cj.idle_timeout_seconds() == want
+
+
+def test_no_transaction_stays_open_while_the_model_writes():
+    log = []
+
+    class Watched(Conn):
+        def cursor(self):
+            log.append("read")
+            return super().cursor()
+
+        def commit(self):
+            log.append("commit")
+            super().commit()
+
+    class Watch(FakeModel):
+        def __call__(self, role, messages, params, **kw):
+            assert log[-1] == "commit"  # the busy check's read is over
+            return super().__call__(role, messages, params, **kw)
+
+    raw, _ = setup("el", 1)
+    conn = Watched(raw)
+    assert run(conn, Watch(), busy=lambda: bool(conn.cursor()) and False)[0] == "done"

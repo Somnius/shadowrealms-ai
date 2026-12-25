@@ -16,6 +16,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
@@ -111,6 +112,23 @@ _COMMON = {
     "ναι", "όχι", "και", "αλλά", "τι", "ποιος", "ποια", "γιατί", "πώς", "πού", "όταν", "εντάξει",
     "ρίχνω", "ρίξε", "κοίτα", "περίμενε", "εγώ", "εσύ", "αυτός", "αυτή", "ο", "η", "το", "οι",
 }
+# Words inside a longer name ("The Old Crypt", "Στο Λιμάνι", "Prince of Athens") that are ordinary words
+# elsewhere in a line: only the full name is protected, never these alone. Without accents (_plain).
+_SMALL_WORDS = set("""
+    the a an of in on at by to from for with without and or nor but not no into onto over under near off up
+    down out as is are was be my your his her its our their this that these those there here where who what
+    all every some any one two three first last next old new great big little
+    behind beneath below between beyond above before after inside outside through across around against along
+    among until while during upon toward towards within since another other both if when then now only
+    ο η το οι τα τον την τη του της των τους τις στο στη στην στον στου στης στα στους στις στων
+    ενας ενα μια μιας ενος σε απο για με χωρις προς παρα κατα μετα πριν ως και κι η δεν μην οχι που πως ποιος
+    πανω κατω μεσα εξω πισω μπροστα διπλα κοντα αναμεσα μεταξυ εδω εκει μου σου μας σας
+    αυτος αυτη αυτο αυτοι αυτες αυτα εκεινος εκεινη εκεινο ολα ολοι ολες καθε δυο τρεις τρια
+    πρωτος πρωτη πρωτο τελευταιος τελευταια τελευταιο παλιος παλια παλιο παλιοι παλιες νεος νεα νεο
+    μεγαλος μεγαλη μεγαλο μικρος μικρη μικρο
+    γυρω περα εως μεχρι εντος εκτος απεναντι υπο επι αντι αν οταν οπου θα να τωρα τοτε μονο παντα ποτε
+    αλλος αλλη αλλο αλλοι αλλες αλλα νεοι νεες παλιου παλιας παλιων μεγαλοι μεγαλες μικροι μικρες
+""".split())
 PH = "⟦{}⟧"
 _PH_RE = re.compile(r"⟦\s*(\d+)\s*⟧")
 
@@ -124,6 +142,18 @@ def _not_name_terms() -> Set[str]:
         if el != "keep":
             out.add(el.lower())
     return out
+
+
+def _plain(word: str) -> str:
+    """Lowercase, without accents or the punctuation around it: "ΑΠΌ", "Από," -> "απο"."""
+    s = unicodedata.normalize("NFD", word.lower())
+    return "".join(c for c in s if not unicodedata.combining(c)).strip(".,;:!?«»\"'()·…-")
+
+
+def _everyday_words() -> Set[str]:
+    """Words that a name may contain but that are not names by themselves (_plain form). The glossary's
+    terms too: "Prince Marcus" must not keep "the Prince" from becoming "ο Πρίγκιπας"."""
+    return _SMALL_WORDS | {_plain(w) for w in _COMMON | _not_name_terms()}
 
 
 def find_names(text: str, known: Iterable[str] = ()) -> List[str]:
@@ -292,6 +322,10 @@ def clean_output(out: str, source: str) -> Optional[str]:
     return s
 
 
+class UnusableTranslation(ValueError):
+    """The model's answer can't be used, or the text is too long: asking again gives the same."""
+
+
 def translate(text: str, src: str, dst: str, generate: Optional[Callable] = None,
               names: Iterable[str] = (), timeout: int = 30,
               before_retry: Optional[Callable[[], None]] = None) -> Tuple[str, str]:
@@ -325,7 +359,7 @@ def translate(text: str, src: str, dst: str, generate: Optional[Callable] = None
         if out is not None:
             break
     if out is None:
-        raise ValueError("unusable translation")
+        raise UnusableTranslation("unusable translation")
     return out, str(res.get("model") or "")
 
 
@@ -375,7 +409,7 @@ def translate_long(text: str, src: str, dst: str, generate: Optional[Callable] =
     if len(text) <= PIECE_CHARS:
         return translate(text, src, dst, generate, names, timeout)
     if len(text) > LONG_MAX_CHARS:
-        raise ValueError("text too long")
+        raise UnusableTranslation("text too long")
     names = list(names)
     out, model = [], ""
     for piece, sep in split_pieces(text):
@@ -390,6 +424,7 @@ def chronicle_names(cursor, campaign_id: Any) -> List[str]:
     out: List[str] = []
     if not campaign_id:
         return out
+    everyday = _everyday_words()
     for table in ("characters", "npcs", "locations"):
         try:
             cursor.execute(f"SELECT name FROM {table} WHERE campaign_id = %s", (campaign_id,))
@@ -397,9 +432,11 @@ def chronicle_names(cursor, campaign_id: Any) -> List[str]:
                 n = r.get("name") if isinstance(r, dict) else r[0]
                 if n:
                     out.append(str(n))
-                    # two letters only for people ("Jo"): a room's "No" or "At" is an everyday word
-                    out.extend(p for p in str(n).split() if p[0].isupper() and (
-                        len(p) > 2 or len(p) == 2 and table != "locations" and p.lower() not in _COMMON))
+                    # its parts too ("Smith"), but not the everyday words in it: with "The" hidden as a
+                    # name, no line that starts with it can be translated. Two letters only for people
+                    # ("Jo"): a room's "Up" or "At" is an everyday word
+                    out.extend(p for p in str(n).split() if p[0].isupper() and _plain(p) not in everyday
+                               and (len(p) > 2 or len(p) == 2 and table != "locations"))
         except Exception:  # noqa: BLE001 - names are a help, never a failure
             try:
                 cursor.connection.rollback()
@@ -494,6 +531,10 @@ def needed(msg_lang: str, wanted: Iterable[str], have: Iterable[str]) -> List[st
 
 _pool: Optional[ThreadPoolExecutor] = None
 _pending: Set[Tuple[int, str]] = set()
+# How often the model gave no usable answer for a message: the clients poll for a missing translation,
+# and each poll would ask it again. After MAX_UNUSABLE the message stays as written (until a restart).
+MAX_UNUSABLE = 2
+_unusable: Dict[Tuple[int, str], int] = {}
 _lock = threading.Lock()
 
 
@@ -536,6 +577,10 @@ def run_job(message_id: int, langs: Optional[List[str]] = None, *, get_db=None, 
                 # roll tags stay out of the translator: the chips come from the original (0.22)
                 text, model = translate_long(strip_roll_tags(row["content"]), src, dst, generate, names)
             except Exception as e:  # noqa: BLE001 - a missing caption, not an error for the player
+                if isinstance(e, UnusableTranslation):  # a model that is down or busy is asked again
+                    with _lock:
+                        key = (int(message_id), dst)
+                        _unusable[key] = _unusable.get(key, 0) + 1
                 logger.warning("translation of message %s to %s failed: %s", message_id, dst, type(e).__name__)
                 continue
             store(cursor, message_id, dst, text, "ai", model)
@@ -551,10 +596,14 @@ MAX_PENDING = 100
 
 def schedule(message_id: int, langs: Iterable[str], cap: Optional[int] = None) -> bool:
     """Queue a translation job (no-op for languages already queued). With `cap`, refuses
-    (returns False) when that many jobs already wait."""
+    (returns False) when that many jobs already wait. False too when there is nothing to wait for:
+    the model had its MAX_UNUSABLE tries at this message."""
     todo = []
     with _lock:
         if cap is not None and len(_pending) >= cap:
+            return False
+        langs = [lang for lang in langs if _unusable.get((int(message_id), lang), 0) < MAX_UNUSABLE]
+        if not langs:
             return False
         for lang in langs:
             key = (int(message_id), lang)

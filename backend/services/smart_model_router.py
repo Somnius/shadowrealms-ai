@@ -379,9 +379,13 @@ class SmartModelRouter:
         Retry once on the same model at a lower temperature; if that is still mixed (or fails),
         strip the foreign characters. Returns (text, None | 'retried' | 'stripped').
         """
-        from services.ai_providers import ProviderError
+        from services.ai_providers import CutText, ProviderError
         from services.ai_roles import generate_for_role
         from services.storyteller_prompt import foreign_script_chars, strip_foreign_script
+
+        def stripped():
+            fixed = strip_foreign_script(text)
+            return CutText(fixed) if isinstance(text, CutText) else fixed  # still to be trimmed
 
         bad = foreign_script_chars(text)
         if not bad:
@@ -395,7 +399,7 @@ class SmartModelRouter:
         left = (budget or 120) - used - 2
         if left < 5:
             logger.warning("No time left to retry the Greek reply; stripping foreign-script characters")
-            return strip_foreign_script(text), 'stripped'
+            return stripped(), 'stripped'
         try:
             again = generate_for_role(role, messages, retry_params, chain=[(res['provider'], res['model'])],
                                       budget_s=left)['text']
@@ -405,7 +409,7 @@ class SmartModelRouter:
         except ProviderError as e:
             logger.warning("Greek script retry failed: %s", e)
         logger.warning("Greek reply still mixed after retry; stripping foreign-script characters")
-        return strip_foreign_script(text), 'stripped'
+        return stripped(), 'stripped'
 
     def get_system_status(self) -> Dict[str, Any]:
         """Get system status for all models"""

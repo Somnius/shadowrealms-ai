@@ -1,4 +1,4 @@
-import { awaitJob, preferredFormat, serverEngine, switchingEngine } from '../serverVoice';
+import { awaitJob, preferredFormat, serverEngine, switchingEngine, unlockRoomAudio } from '../serverVoice';
 import { createSpeechQueue } from '../speechQueue';
 
 jest.mock('../../../app/http', () => ({
@@ -123,4 +123,57 @@ test('audio the browser cannot decode is handed to the phone voice once', async 
   await new Promise((r) => setTimeout(r, 20));
   expect(said).toEqual([1]);
   expect(onFallback).toHaveBeenCalledTimes(1);
+});
+
+describe('unlockRoomAudio', () => {
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  test('plays a silent WAV from a blob: URL (the CSP blocks data:) inside the tap, then releases it', async () => {
+    let blob = null;
+    global.URL.createObjectURL = (b) => {
+      blob = b;
+      return 'blob:silent';
+    };
+    global.URL.revokeObjectURL = jest.fn();
+    const el = fakeAudio();
+    unlockRoomAudio(el);
+    // synchronous: nothing awaited yet
+    expect(el.played).toEqual(['blob:silent']);
+    expect(blob.type).toBe('audio/wav');
+    expect(blob.size).toBe(444);
+    expect(global.URL.revokeObjectURL).not.toHaveBeenCalled(); // still loading
+    await tick();
+    expect(global.URL.revokeObjectURL.mock.calls).toEqual([['blob:silent']]);
+  });
+
+  test('leaves the element alone while a line is being read, and works again after it', async () => {
+    global.URL.createObjectURL = () => 'blob:silent';
+    global.URL.revokeObjectURL = jest.fn();
+    const el = fakeAudio();
+    const onended = jest.fn();
+    el.onended = onended;
+    unlockRoomAudio(el);
+    expect(el.played).toEqual([]);
+    expect(onended).not.toHaveBeenCalled();
+    el.onended = null;
+    unlockRoomAudio(el);
+    expect(el.played).toEqual(['blob:silent']);
+    await tick();
+  });
+
+  test('a refused play() releases it too, and nothing is thrown', async () => {
+    global.URL.revokeObjectURL = jest.fn();
+    unlockRoomAudio({ play: () => Promise.reject(new Error('NotAllowedError')) });
+    await tick();
+    expect(global.URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+    unlockRoomAudio({
+      play: () => {
+        throw new Error('no');
+      },
+    });
+    expect(global.URL.revokeObjectURL).toHaveBeenCalledTimes(2);
+    global.URL.createObjectURL = undefined;
+    expect(() => unlockRoomAudio(fakeAudio())).not.toThrow();
+    expect(() => unlockRoomAudio(null)).not.toThrow();
+  });
 });

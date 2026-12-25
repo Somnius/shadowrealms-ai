@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import { buildDiceMarker } from '../../dice/diceMarker';
 import { editionOf, V5 } from '../../rules/rulesEdition';
+import { diceAnimationId } from '../chat/messageModel';
 import { makeAnimationId } from '../chat/sendFlow';
 import { errorText } from '../../app/http';
 import { t } from '../../i18n';
@@ -61,6 +62,7 @@ export function useDiceActions({
     [location, appendMessages, fetchRoom]
   );
 
+  /** Resolves to the roll's animation id once both rows are posted, else false. */
   const postRollToRoom = useCallback(
     async (rollResult, chatBody, { hidden = false, locationId, speakAs: sa, characterId } = {}) => {
       if (locationId == null) {
@@ -100,7 +102,7 @@ export function useDiceActions({
         return false;
       }
       if (String(locationId) === String(location?.id)) appendMessages([m1.data.data, m2.data.data].filter(Boolean));
-      return true;
+      return animationId;
     },
     [api, campaign, location, startFromMarker, appendMessages, err]
   );
@@ -154,20 +156,24 @@ export function useDiceActions({
           return false;
         }
         const result = r.data.roll_result || {};
-        if (r.data.server_posted) showServerRows(r.data, location.id);
-        else {
-          const ok = await postRollToRoom(result, r.data.chat_message || '', {
+        let animationId;
+        if (r.data.server_posted) {
+          showServerRows(r.data, location.id);
+          animationId = (Array.isArray(r.data.messages) ? r.data.messages : []).map(diceAnimationId).find(Boolean);
+        } else {
+          animationId = await postRollToRoom(result, r.data.chat_message || '', {
             hidden: !!form.hidden,
             locationId: location.id,
             speakAs,
             characterId: asChar ? character.id : undefined,
           });
-          if (!ok) return false;
+          if (!animationId) return false;
         }
         if (editionOf(result) === V5 && result.can_reroll) {
           setLastV5Roll({
             ...result,
             roll_id: result.roll_id != null ? result.roll_id : r.data.roll_id,
+            animationId, // the reroll panel waits until these dice have landed
             hidden: !!form.hidden,
             campaignId: campaign.id,
             locationId: location.id,

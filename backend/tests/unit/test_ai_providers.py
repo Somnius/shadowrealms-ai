@@ -303,3 +303,90 @@ def test_embedding_url_overrides_lm_studio_url(monkeypatch):
     assert LMStudioEmbeddingFunction(url="http://books:1234").service.lm_studio_url == "http://books:1234"
     monkeypatch.delenv("EMBEDDING_URL")
     assert EmbeddingService({}).lm_studio_url == "http://gate:6262"
+
+
+# --- answers cut at the token limit --------------------------------------------------------------
+
+CUT_ANSWERS = [
+    (lambda: ap.LMStudioProvider("http://lm:1234"),
+     lambda why: {"choices": [{"message": {"content": "He waits. The do"}, "finish_reason": why}]}, "length", "stop"),
+    (lambda: ap.OllamaProvider("http://o:11434"),
+     lambda why: {"message": {"content": "He waits. The do"}, "done_reason": why}, "length", "stop"),
+    (lambda: ap.AnthropicProvider("k"),
+     lambda why: {"content": [{"type": "text", "text": "He waits. The do"}], "stop_reason": why}, "max_tokens", "end_turn"),
+    (lambda: ap.AnthropicProvider("k"),
+     lambda why: {"content": [{"type": "text", "text": "He waits. The do"}], "stop_reason": why},
+     "model_context_window_exceeded", "end_turn"),
+    (lambda: ap.OpenAIProvider("k"),
+     lambda why: {"choices": [{"message": {"content": "He waits. The do"}, "finish_reason": why}]}, "length", "stop"),
+]
+
+
+@pytest.mark.parametrize("provider,body,cut,done", CUT_ANSWERS)
+def test_a_cut_answer_is_marked_not_changed_and_not_an_error(http, provider, body, cut, done):
+    http(FakeResp(200, body(cut)), FakeResp(200, body(done)))
+    first = provider().generate(MSGS, {"model": "m"})
+    # callers that parse the answer get every character of it
+    assert isinstance(first, ap.CutText) and first == "He waits. The do"
+    assert type(provider().generate(MSGS, {"model": "m"})) is str
+
+
+def test_the_cut_mark_survives_the_fallback_chain():
+    class Cut:
+        def generate(self, messages, params):
+            return ap.CutText("He waits. The do")
+
+    res = ai_roles.generate_for_role("storyteller_en", MSGS, {}, chain=[("lm_studio", "m")], builder=lambda n: Cut())
+    assert isinstance(res["text"], ap.CutText)
+
+
+@pytest.mark.parametrize("cut,want", [
+    ("The door opens. Marcus steps ins", "The door opens."),
+    ("The door opens. Marcus nods.", "The door opens. Marcus nods."),
+    ("He turns. Roll [[roll: Wits + Stealth]] to pass him and then the", "He turns. Roll [[roll: Wits + Stealth]]"),
+    ("He turns. Roll [[roll: Wits + Stealth]], and", "He turns. Roll [[roll: Wits + Stealth]]"),
+    ("He turns. Roll [[roll: Wits + Stealth]] or [[roll: Wits + Str", "He turns. Roll [[roll: Wits + Stealth]]"),
+    ("You enter. You meet Fr. Donov", "You enter."),
+    ("You enter. It is No. 5 on the", "You enter."),
+    ("Βρίσκεσαι έξω. Στη Λεωφ. Συγγρ", "Βρίσκεσαι έξω."),
+    # half a tag goes, a whole one stays
+    ("The guard turns. [[roll: Dexterity + Ste", "The guard turns."),
+    ("The guard turns. [[roll: Dexterity + Stealth, difficulty 2]", "The guard turns. [[roll: Dexterity + Stealth, difficulty 2]"),
+    ("The guard turns. [[roll: Dexterity + Stealth, difficulty 2]] You wai",
+     "The guard turns. [[roll: Dexterity + Stealth, difficulty 2]]"),
+    ("The guard turns. [", "The guard turns."),
+    ("Ο φρουρός γυρίζει. [[ρίψη: Dexterity", "Ο φρουρός γυρίζει."),
+    # quotes and emphasis left open are closed
+    ('He leans in. "Stay back. You are not welcome. The Prin', 'He leans in. "Stay back. You are not welcome."'),
+    ('"Stay back," she says. "Now." The rain fal', '"Stay back," she says. "Now."'),
+    ("Σε κοιτάζει. «Άργησες. Ο Πρίγκι", "Σε κοιτάζει. «Άργησες.»"),
+    ("*The wind howls. The door cre", "*The wind howls.*"),
+    ("**Marcus** nods. **The Pri", "**Marcus** nods."),
+    # Greek question marks, both characters; an English semicolon ends nothing
+    ("Τι ακριβώς νόμιζες; Πίσω του μια σκι", "Τι ακριβώς νόμιζες;"),
+    ("Τι ακριβώς νόμιζες\u037e Πίσω του μια σκι", "Τι ακριβώς νόμιζες\u037e"),
+    ("— Ποιος είσαι;\n\n— Κανείς που να", "— Ποιος είσαι;"),
+    ("He runs. The street is empty; Nobody foll", "He runs."),
+    # marks inside a sentence
+    ("You wait. You see Mr. Smi", "You wait."),
+    ("Περιμένεις. Βλέπεις τον κ. Παπαδ", "Περιμένεις."),
+    ("You wait. He pauses... and then he", "You wait."),
+    ('You wait. "Who are you?" he asks, step', "You wait."),
+    ("It costs 3.5 coins. Pay 2.", "It costs 3.5 coins. Pay 2."),
+    ("What do you do?\n1. Fight the guard.\n2. Ru", "What do you do?\n1. Fight the guard."),
+    # no complete sentence: the last whole word
+    ("The tall man walks towards the gat", "The tall man walks towards the…"),
+    ('"Come with me, chil', '"Come with me…"'),
+    ("[[roll: Dexterity + Ste", "…"),
+    ("Ο", "Ο…"),
+])
+def test_trim_cut_reply(cut, want):
+    assert ap.trim_cut_reply(ap.CutText(cut)) == want
+
+
+def test_a_reply_cut_anywhere_is_never_empty_and_never_holds_half_a_tag():
+    full = ('Rain falls. "Who sent you?" Marcus asks. «Κανείς», λες. *He waits…* '
+            "[[roll: Wits + Awareness, difficulty 3]] Then silence.")
+    for n in range(1, len(full) + 1):
+        out = ap.trim_cut_reply(full[:n])
+        assert out.strip() and "[" not in out.replace("[[roll: Wits + Awareness, difficulty 3]", "")

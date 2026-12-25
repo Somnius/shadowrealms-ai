@@ -100,3 +100,31 @@ def test_numbered_pairs_survive_a_remark_inside_the_braces():
     answer = '{"1": "βλαχάρα", "βλυχ άρα" sounds like a misheard spelling of "βλαχάρα"} \n\n(Note: ...)'
     segs = tc.check(WORDS, [{"i": 6, "p_laya": 0.8}], "el", [], fake(answer), probs=PROBS)
     assert tc.text_of(segs) == "Ο Νίκος του λέει είσαι μεγάλη βλαχάρα ρε μαλάκα."
+
+
+def test_words_whisper_was_sure_of_are_left_alone():
+    w = "κάποιος περιμένει στις σκιές με ένα γράμμα από τον πρίγκιπα.".split()
+    probs = [1, 1, 1, 0.957, 1, 1, 1, 1, 1, 0.977]
+    sus = [{"i": 3, "p_laya": 0.77}, {"i": 9, "p_laya": 0.84}]
+    gen = fake('{"1": "σκιάς", "2": "πρίγκηπα"}')
+    assert tc.check(w, sus, "el", [], gen, probs=probs) is None
+    assert not hasattr(gen, "messages")
+    # less sure than that, or no confidence at all (tinyasr): checked as before
+    probs[3] = 0.94
+    assert tc.spans(w, sus, probs=probs) == [[3, 3]]
+    assert tc.spans(w, sus, probs=[None] * len(w)) == [[3, 3], [9, 9]]
+    assert tc.spans(w, sus) == [[3, 3], [9, 9]]
+
+
+def test_a_mistake_whisper_was_unsure_of_is_still_checked():
+    # docs/VOICE.md, Piper ryan 07: "Blood is a debt" heard as "Elud" (Whisper 0.49, Laya 0.761)
+    w = "Elud is a debt".split()
+    assert tc.spans(w, [{"i": 0, "p_laya": 0.761}], probs=[0.49, 1, 1, 1]) == [[0, 0]]
+
+
+def test_the_sure_half_of_a_split_word_is_not_left_behind():
+    w = "Λέει βλαχ άρα ρε".split()
+    sus = [{"i": 1, "p_laya": 0.8}, {"i": 2, "p_laya": 0.75}]
+    assert tc.spans(w, sus, probs=[1, 0.45, 0.96, 1]) == [[1, 2]]
+    # next to a word Whisper was fairly sure of, it stays out
+    assert tc.spans(w, sus, probs=[1, 0.9, 0.96, 1]) == [[1, 1]]

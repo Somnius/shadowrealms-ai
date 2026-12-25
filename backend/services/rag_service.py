@@ -16,10 +16,47 @@ from datetime import datetime
 import chromadb
 import requests
 
-from services.embedding_service import embedding_timeout
+from services.embedding_service import EmbeddingError, embedding_timeout
 from services.log_safety import safe_log_value
 
+try:
+    from httpx import TransportError  # chromadb's HTTP client: timeouts and refused connections
+except ImportError:  # only where chromadb isn't installed (unit tests)
+    TransportError = ConnectionError
+
 logger = logging.getLogger(__name__)
+
+
+class MemoryUnavailableError(RuntimeError):
+    """ChromaDB or the embedder doesn't answer (not: nothing was found)."""
+
+
+# Every further call of the same request would wait for the same timeout.
+_UNREACHABLE = (TransportError, TimeoutError, ConnectionError, requests.RequestException, EmbeddingError)
+
+
+def _memory_json(data: Any) -> str:
+    """Memory entries are read by the model and embedded as they are, so Greek stays Greek (not
+    \\u03a6). Half a surrogate pair can't be sent as UTF-8: it becomes '?'."""
+    text = json.dumps(data, indent=2, ensure_ascii=False)
+    return text.encode('utf-8', 'replace').decode('utf-8')
+
+
+def _readable_entry(doc: Any, metadata: Optional[Dict[str, Any]]) -> Any:
+    """
+    Entries stored up to 0.35.0 have \\uXXXX codes for every letter outside ASCII: the same entry
+    in readable text. Only a text those versions wrote themselves is changed (one of our JSON
+    entries that json.dumps would write again exactly like that); a backslash-u someone typed
+    is escaped inside the JSON and stays as it is.
+    """
+    if not isinstance(doc, str) or '\\u' not in doc or not (metadata or {}).get('data_type'):
+        return doc
+    try:
+        data = json.loads(doc)
+        return _memory_json(data) if json.dumps(data, indent=2) == doc else doc
+    except (ValueError, RecursionError):
+        return doc
+
 
 # Rule-book share of the RAG budget when the message is about rules (placed first, so the
 # memory sections are cut before the books are).
@@ -64,12 +101,16 @@ def _query_args(query: str, query_embedding: Optional[List[float]]) -> Dict[str,
 
 
 CHROMA_TIMEOUT_S = 20
+CHROMA_CONNECT_TIMEOUT_S = 5
 
 
 def connect_chroma(config: Dict[str, Any]):
     """ChromaDB HTTP client from config/env (CHROMADB_HOST / CHROMADB_PORT)."""
     host = config.get('CHROMADB_HOST') or os.environ.get('CHROMADB_HOST') or 'localhost'
     port = int(config.get('CHROMADB_PORT') or os.environ.get('CHROMADB_PORT') or 8000)
+    # HttpClient already asks the server while it is built, without a timeout: a hung ChromaDB
+    # must fail here instead.
+    requests.get(f"http://{host}:{port}/api/v2/heartbeat", timeout=CHROMA_CONNECT_TIMEOUT_S)
     client = chromadb.HttpClient(host=host, port=port)
     # The library sets no timeout, so a hung ChromaDB would hold a request until the proxy gives up.
     session = getattr(getattr(client, '_server', None), '_session', None)
@@ -124,7 +165,7 @@ class RAGService:
                     time.sleep(retry_delay)
                 else:
                     logger.error(f"Failed to connect to ChromaDB after {max_retries} attempts: {e}")
-                    raise RuntimeError(f"Could not connect to ChromaDB at {self.chroma_host}:{self.chroma_port}") from last_error
+                    raise MemoryUnavailableError(f"Could not connect to ChromaDB at {self.chroma_host}:{self.chroma_port}") from last_error
         
         # Collection names for different types of memory
         self.collections = {
@@ -151,6 +192,9 @@ class RAGService:
             except ValueError as e:
                 # Built with another embedder: the startup / admin re-embed rebuilds it.
                 logger.warning(f"Collection {collection_name} needs re-embedding: {e}")
+            except _UNREACHABLE as e:  # the first use of each collection opens it too
+                logger.error(f"Could not open the memory collections: {e}")
+                break
             except Exception as e:
                 logger.error(f"Could not open collection {collection_name}: {e}")
     
@@ -203,8 +247,10 @@ class RAGService:
             return None
     
     def retrieve_memories(self, query: str, memory_type: str, campaign_id: int, limit: int = 5,
-                          query_embedding: Optional[List[float]] = None) -> List[Dict[str, Any]]:
-        """Retrieve relevant memories for a query (query_embedding: the query already embedded)"""
+                          query_embedding: Optional[List[float]] = None,
+                          strict: bool = False) -> List[Dict[str, Any]]:
+        """Retrieve relevant memories for a query (query_embedding: the query already embedded).
+        strict: MemoryUnavailableError when ChromaDB or the embedder doesn't answer, not []."""
         try:
             collection = self._get_collection(memory_type)
             
@@ -219,9 +265,10 @@ class RAGService:
             memories = []
             if results['documents'] and results['documents'][0]:
                 for i, doc in enumerate(results['documents'][0]):
+                    metadata = results['metadatas'][0][i] if results['metadatas'] else {}
                     memory = {
-                        'content': doc,
-                        'metadata': results['metadatas'][0][i] if results['metadatas'] else {},
+                        'content': _readable_entry(doc, metadata),
+                        'metadata': metadata,
                         'distance': results['distances'][0][i] if results['distances'] else 0.0
                     }
                     memories.append(memory)
@@ -231,11 +278,13 @@ class RAGService:
             
         except Exception as e:
             logger.error(f"Error retrieving memories: {e}")
+            if strict and isinstance(e, _UNREACHABLE):
+                raise MemoryUnavailableError(str(e)) from e
             return []
     
     def store_campaign_data(self, campaign_id: int, data: Dict[str, Any]) -> str:
         """Store campaign-specific data"""
-        content = json.dumps(data, indent=2)
+        content = _memory_json(data)
         context = {'campaign_id': campaign_id, 'user_id': 'system'}
         metadata = {'data_type': 'campaign_config'}
         
@@ -243,7 +292,7 @@ class RAGService:
     
     def store_character_data(self, character_id: int, campaign_id: int, character_data: Dict[str, Any]) -> str:
         """Store character-specific data"""
-        content = json.dumps(character_data, indent=2)
+        content = _memory_json(character_data)
         context = {'campaign_id': campaign_id, 'character_id': character_id}
         metadata = {'data_type': 'character_sheet'}
         
@@ -251,7 +300,7 @@ class RAGService:
     
     def store_world_data(self, campaign_id: int, world_data: Dict[str, Any]) -> str:
         """Store world-building data"""
-        content = json.dumps(world_data, indent=2)
+        content = _memory_json(world_data)
         context = {'campaign_id': campaign_id, 'user_id': 'system'}
         metadata = {'data_type': 'world_building'}
         
@@ -380,7 +429,7 @@ class RAGService:
     
     def store_session_data(self, session_id: int, campaign_id: int, session_data: Dict[str, Any]) -> str:
         """Store session-specific data"""
-        content = json.dumps(session_data, indent=2)
+        content = _memory_json(session_data)
         context = {'campaign_id': campaign_id, 'session_id': session_id}
         metadata = {'data_type': 'session_log'}
         
@@ -388,15 +437,18 @@ class RAGService:
     
     def store_rules_data(self, campaign_id: int, rules_data: Dict[str, Any]) -> str:
         """Store game rules and system data"""
-        content = json.dumps(rules_data, indent=2)
+        content = _memory_json(rules_data)
         context = {'campaign_id': campaign_id, 'user_id': 'system'}
         metadata = {'data_type': 'game_rules'}
         
         return self.store_memory(content, 'rules', context, metadata)
     
     def get_campaign_context(self, campaign_id: int, query: str = None,
-                             query_embedding: Optional[List[float]] = None) -> Dict[str, Any]:
-        """Get comprehensive campaign context (query_embedding: `query` already embedded)"""
+                             query_embedding: Optional[List[float]] = None,
+                             strict: bool = False) -> Dict[str, Any]:
+        """Get comprehensive campaign context (query_embedding: `query` already embedded).
+        When ChromaDB or the embedder doesn't answer it stops asking: what was found so far, or
+        MemoryUnavailableError with strict."""
         context = {
             'campaign_data': [],
             'characters': [],
@@ -405,31 +457,41 @@ class RAGService:
             'rules': []
         }
         
-        # Get campaign data
-        if query:
-            context['campaign_data'] = self.retrieve_memories(query, 'campaigns', campaign_id, 3, query_embedding)
-        else:
-            # Get all campaign data
-            try:
-                collection = self._get_collection('campaigns')
-                results = collection.get(where={"campaign_id": campaign_id})
-                if results['documents']:
-                    for i, doc in enumerate(results['documents']):
-                        context['campaign_data'].append({
-                            'content': doc,
-                            'metadata': results['metadatas'][i] if results['metadatas'] else {}
-                        })
-            except Exception as e:
-                logger.error(f"Error getting campaign data: {e}")
-        
         emb = query_embedding if query else None
-        context['characters'] = self.retrieve_memories(query or "character", 'characters', campaign_id, 5, emb)
-        context['world_data'] = self.retrieve_memories(query or "world", 'world', campaign_id, 3, emb)
-        context['recent_sessions'] = self.retrieve_memories(query or "session", 'sessions', campaign_id, 3, emb)
-        context['rules'] = self.retrieve_memories(query or "rules", 'rules', campaign_id, 2, emb)
-        
+        try:
+            # Get campaign data
+            if query:
+                context['campaign_data'] = self.retrieve_memories(query, 'campaigns', campaign_id, 3, emb, strict=True)
+            else:
+                context['campaign_data'] = self._all_campaign_data(campaign_id)
+
+            for key, memory_type, default_query, limit in (
+                    ('characters', 'characters', 'character', 5), ('world_data', 'world', 'world', 3),
+                    ('recent_sessions', 'sessions', 'session', 3), ('rules', 'rules', 'rules', 2)):
+                context[key] = self.retrieve_memories(query or default_query, memory_type, campaign_id, limit,
+                                                      emb, strict=True)
+        except MemoryUnavailableError as e:
+            if strict:
+                raise
+            logger.warning(f"Campaign context is incomplete, the memory doesn't answer: {e}")
+
         return context
     
+    def _all_campaign_data(self, campaign_id: int) -> List[Dict[str, Any]]:
+        """Every campaign entry, without a search."""
+        entries = []
+        try:
+            collection = self._get_collection('campaigns')
+            results = collection.get(where={"campaign_id": campaign_id})
+            for i, doc in enumerate(results['documents'] or []):
+                metadata = results['metadatas'][i] if results['metadatas'] else {}
+                entries.append({'content': _readable_entry(doc, metadata), 'metadata': metadata})
+        except Exception as e:
+            logger.error(f"Error getting campaign data: {e}")
+            if isinstance(e, _UNREACHABLE):
+                raise MemoryUnavailableError(str(e)) from e
+        return entries
+
     def _rule_book_collection(self, name: str):
         """A rule book collection (written by books/import_books.py), or None when missing."""
         from services.vector_store import embedding_function
@@ -542,7 +604,8 @@ class RAGService:
     def augment_prompt(self, prompt: str, campaign_id: int, user_id: int = None, include_rule_books: bool = True,
                        rules_edition: Optional[str] = None, max_tokens: Optional[int] = None,
                        game_system: Optional[str] = None, intent: Optional[Dict[str, Any]] = None,
-                       query_embedding: Optional[List[float]] = None) -> str:
+                       query_embedding: Optional[List[float]] = None,
+                       context: Optional[Dict[str, Any]] = None) -> str:
         """
         Augment prompt with relevant context from memory.
 
@@ -554,6 +617,7 @@ class RAGService:
         Rule books follow Laya's intent (services.rules_edition.rule_book_plan). For a rules
         message they come first with their own budget (RULE_BOOK_BUDGET_TOKENS, within
         max_tokens), so the memory sections are cut before them; lore chunks go last.
+        context: get_campaign_context's answer for this prompt, when the caller already has it.
         """
         from services.rules_edition import rule_book_plan
 
@@ -563,7 +627,14 @@ class RAGService:
             # The embedder is down: every search below would try it again (each with a long
             # timeout), so answer without retrieved context instead of stalling the reply.
             return prompt
-        context = self.get_campaign_context(campaign_id, prompt, query_embedding=query_embedding)
+        if context is None:
+            try:
+                context = self.get_campaign_context(campaign_id, prompt, query_embedding=query_embedding,
+                                                    strict=True)
+            except MemoryUnavailableError:
+                # Same for a hung ChromaDB: the rule books are in it too.
+                logger.warning("The memory doesn't answer: prompt without retrieved context")
+                return prompt
 
         memory_parts = []
         for key, header in (('characters', 'CHARACTERS'), ('world_data', 'WORLD SETTING'),
@@ -610,7 +681,7 @@ class RAGService:
             'timestamp': datetime.now().isoformat()
         }
         
-        content = json.dumps(interaction_data, indent=2)
+        content = _memory_json(interaction_data)
         context = {'campaign_id': campaign_id, 'user_id': user_id}
         metadata = {'data_type': 'ai_interaction', 'interaction_type': interaction_type}
         
@@ -685,7 +756,7 @@ def get_rag_service(config: Optional[Dict[str, Any]] = None) -> RAGService:
             if _shared_rag_service is None:
                 if (_shared_rag_failed_at is not None
                         and time.monotonic() - _shared_rag_failed_at < RAG_RETRY_AFTER_SEC):
-                    raise RuntimeError("ChromaDB was unreachable a moment ago; not trying again yet")
+                    raise MemoryUnavailableError("ChromaDB was unreachable a moment ago; not trying again yet")
                 try:
                     _shared_rag_service = create_rag_service(config, retries=1)
                 except Exception:

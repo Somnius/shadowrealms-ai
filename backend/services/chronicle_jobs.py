@@ -61,6 +61,14 @@ def overflow_wait_seconds() -> float:
     return _envf("CHRONICLE_OVERFLOW_WAIT_S", 30)
 
 
+def idle_timeout_seconds() -> float:
+    """How long the writer waits for the next piece of an answer. A server that queues, loads the model
+    and sends JSON in one piece is silent for all of that. The job row isn't touched meanwhile, so
+    another worker sees it as stale after STALE_JOB_S, but claim() can't take it: this writer's
+    connection holds the chronicle's advisory lock until the job ends."""
+    return max(10.0, _envf("CHRONICLE_IDLE_TIMEOUT_S", 300))
+
+
 def _pg() -> bool:
     return os.getenv("DATABASE_TYPE", "sqlite").lower() == "postgresql"
 
@@ -573,7 +581,8 @@ def create_job(cursor, campaign_id: int, user_id: int, scope: str = "update",
 
 
 def cancel_job(cursor, campaign_id: int, job_id: int) -> bool:
-    """Queued or waiting jobs end at once; a running one stops at the next token (the stream is closed)."""
+    """Queued or waiting jobs end at once; a running one stops at the next token (the stream is
+    closed), or after the current answer when the server sends it in one piece."""
     now = datetime.now()
     cursor.execute(
         "UPDATE chronicle_jobs SET status = 'cancelled', finished_at = %s, updated_at = %s "
@@ -755,9 +764,11 @@ class Runner:
         kw = {"chain": self.chain} if self.chain else {}
         params = {"max_tokens": max_tokens, "temperature": 0.1, "timeout": 300,
                   "response_format": cd.response_format(schema_name, schema), "on_token": on_token,
-                  "stream_idle_timeout": 60}
+                  "stream_idle_timeout": idle_timeout_seconds()}
         from services.ai_providers import Cancelled
 
+        # the reads above opened a transaction; the answer can take minutes, so don't hold it open
+        self.conn.commit()
         try:
             res = self.generate(role, messages, params, shrink=False, **kw)
         except Cancelled:

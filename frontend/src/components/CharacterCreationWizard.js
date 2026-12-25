@@ -9,6 +9,7 @@ import MeritFlawRows from './characterCreation/MeritFlawRows';
 import ResponsiveSheetBlock from './characterCreation/ResponsiveSheetBlock';
 import FreebieSummary from './characterCreation/FreebieSummary';
 import V5ForgeEntry from './characterCreation/V5ForgeEntry';
+import LockedElsewhere from './characterCreation/LockedElsewhere';
 import { editionLabel, editionOf, V5 } from '../rules/rulesEdition';
 import {
   ARCHETYPE_CUSTOM,
@@ -66,6 +67,8 @@ const SECTION_ORDER = [
   { id: SHEET_SECTION_IDS.freebies, label: () => 'Freebies' },
 ];
 
+const NONE = [];
+
 function scrollToSection(sectionDomId) {
   const el = typeof document !== 'undefined' ? document.getElementById(sectionDomId) : null;
   el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -89,6 +92,8 @@ function buildCustomSkillsPayload(customAbilities) {
 /**
  * Single-page oWoD character forge: scrollable sheet, section nav, pool summaries, structured merits.
  * Classic (Revised) rules; a V5 chronicle renders the V5 forge instead (V5ForgeEntry: Guided or full forge).
+ * lockedChronicleIds: the chronicles of the player's active locked characters when they may have only
+ * one (features/profile/lockedCharacter.js); another chronicle then shows why instead of the forge.
  */
 export default function CharacterCreationWizard({
   token,
@@ -99,6 +104,7 @@ export default function CharacterCreationWizard({
   showError,
   showSuccess,
   initialCampaignId,
+  lockedChronicleIds = NONE,
 }) {
   const eligible = useMemo(
     () =>
@@ -437,21 +443,33 @@ export default function CharacterCreationWizard({
       <p style={{ color: 'var(--sr-danger-400)', fontSize: '13px', marginBottom: '12px' }}>{fieldErrors[sectionId]}</p>
     ) : null;
 
+  const blocked = !!campaign && lockedChronicleIds.some((id) => String(id) !== String(campaignId));
+  const blockedNotice = blocked ? (
+    <LockedElsewhere campaigns={eligible} campaignId={campaignId} onCampaignChange={setCampaignId} onCancel={onCancel} />
+  ) : null;
+
   if (campaign && editionOf(campaign) === V5) {
+    // hidden, not removed: picking the wrong chronicle half-way must not throw the sheet away
     return (
-      <V5ForgeEntry
-        token={token}
-        campaigns={eligible}
-        campaignId={campaignId}
-        user={user}
-        onCampaignChange={setCampaignId}
-        onDone={onDone}
-        onCancel={onCancel}
-        showError={showError}
-        showSuccess={showSuccess}
-      />
+      <>
+        {blockedNotice}
+        <div hidden={blocked}>
+          <V5ForgeEntry
+            token={token}
+            campaigns={eligible}
+            campaignId={campaignId}
+            user={user}
+            onCampaignChange={setCampaignId}
+            onDone={onDone}
+            onCancel={onCancel}
+            showError={showError}
+            showSuccess={showSuccess}
+          />
+        </div>
+      </>
     );
   }
+  if (blocked) return blockedNotice;
 
   if (!eligible.length) {
     return (
@@ -506,7 +524,7 @@ export default function CharacterCreationWizard({
             zIndex: 20,
             padding: '12px 16px',
             margin: '0 -4px 8px',
-            background: 'linear-gradient(180deg, rgba(15,23,41,0.98) 70%, transparent)',
+            background: 'rgb(15, 23, 41)', // opaque: the sheet scrolls behind it
             borderBottom: '1px solid var(--sr-night-700)',
           }}
         >

@@ -6,7 +6,7 @@ Transcript check (docs/VOICE.md, voice phase 6): Whisper's text, checked and fix
 2. The speech service asks Laya-words (somniusx/recmeets-laya-words) which of Whisper's words are
    probably misheard, and returns the words with those scores.
 3. Here Krikri (LM Studio, temperature 0) gets the whole line with only the flagged spans marked,
-   plus the names, and proposes a fix for each span: it may join split words («βλυχ άρα» ->
+   (a word Whisper was SURE of only as the other half of a split word) plus the names, and proposes a fix for each span: it may join split words («βλυχ άρα» ->
    «βλαχάρα») and writes slang and swearing as spoken. Nothing that was not flagged can change.
 4. The recorder shows the result with each changed span marked; a tap puts Whisper's words back.
 
@@ -34,6 +34,7 @@ BUDGET_S = 4.5
 NAME_MAX = 40       # one long free-text name must not eat the whole Whisper hint
 PROMPT_MAX = 400    # characters of Whisper hint
 MAX_SPANS = 8
+SURE = 0.95         # a flagged word Whisper was at least this sure of is left alone (Laya was wrong there)
 NEIGHBOUR = 0.7     # a word next to a flagged one joins its span when Whisper was this unsure of it
 ALIKE = 0.6         # a fix must sound like what Whisper wrote (letters compared, accents ignored)
 PUNCT = ".,;:!?«»\"'()·;…-"
@@ -98,13 +99,19 @@ def whisper_prompt(names: Sequence[str], lang: str) -> str:
 
 def spans(words: Sequence[str], suspects: Sequence[Dict[str, Any]], flag: float = FLAG,
           probs: Optional[Sequence[float]] = None) -> List[List[int]]:
-    """[[first, last], …] word index ranges to check: flagged words, plus a neighbour Whisper was
-    unsure of (a split word: «βλυχ άρα»), neighbours joined into one span."""
+    """[[first, last], …] word index ranges to check: flagged words Whisper was not SURE of (tinyasr's
+    words have no confidence: all count), plus a neighbour Whisper was unsure of (a split word:
+    «βλυχ άρα»), neighbours joined into one span."""
     hit = {int(s["i"]) for s in suspects or []
            if float(s.get("p_laya", 0)) >= flag and 0 <= int(s.get("i", -1)) < len(words)}
     if probs is not None and len(probs) == len(words):
+        sure = {i for i in hit if probs[i] is not None and probs[i] >= SURE}
+        hit -= sure
         for i in list(hit):
             for j in (i - 1, i + 1):
+                # the other half of a split word: flagged too, so a sure half must not stay behind
+                if j in sure and probs[i] is not None and probs[i] < NEIGHBOUR:
+                    hit.add(j)
                 if 0 <= j < len(words) and probs[j] is not None and probs[j] < NEIGHBOUR and _core(words[j]):
                     hit.add(j)
     hit = sorted(hit)

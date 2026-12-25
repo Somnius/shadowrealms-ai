@@ -94,6 +94,8 @@ def optional_str(value: Any, name: str, default: str = "", max_len: Optional[int
         return default
     if not isinstance(value, str):
         raise RequestValidationError(f"{name} must be a string")
+    if "\x00" in value:  # PostgreSQL can't store it
+        raise RequestValidationError(f"{name} contains an invalid character")
     s = value.strip()
     if not s:
         return default
@@ -110,6 +112,8 @@ def chat_text(value: Any, name: str = "message", max_len: int = 8000) -> str:
         raise RequestValidationError(f"{name} is required")
     if len(value) > max_len:
         raise RequestValidationError(f"{name} is too long (max {max_len} characters)")
+    if "\x00" in value:
+        raise RequestValidationError(f"{name} contains an invalid character")
     return value
 
 

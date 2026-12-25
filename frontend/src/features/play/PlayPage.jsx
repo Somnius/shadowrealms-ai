@@ -542,7 +542,9 @@ export default function PlayPage() {
 
   const closed = room.status === 'closed';
   const closedCopy = closed ? closedRoomCopy(campaign?.game_system, room.closedInfo?.message || location?.closure_reason, location?.name) : null;
-  const reroll = diceActions.lastV5Roll;
+  // The reroll panel shows the result: not while this roll's dice are still in the air.
+  const lastRoll = diceActions.lastV5Roll;
+  const reroll = lastRoll && !dice.isRolling(lastRoll.animationId) ? lastRoll : null;
 
   return (
     <div className="sr-play" data-line={lineOf(campaign?.game_system) || undefined}>

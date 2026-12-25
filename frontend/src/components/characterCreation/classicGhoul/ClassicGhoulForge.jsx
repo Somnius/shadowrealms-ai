@@ -414,7 +414,7 @@ export default function ClassicGhoulForge({ token, characters, domitorId, onDone
             zIndex: 20,
             padding: '12px 16px',
             margin: '0 -4px 8px',
-            background: 'linear-gradient(180deg, rgba(15,23,41,0.98) 70%, transparent)',
+            background: 'rgb(15, 23, 41)', // opaque: the sheet scrolls behind it
             borderBottom: '1px solid var(--sr-night-700)',
           }}
         >

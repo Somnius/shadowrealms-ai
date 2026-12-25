@@ -10,6 +10,7 @@ import { PageBody, TopBar } from '../../app/AppShell';
 import { useApi, useAuth } from '../../app/AuthContext';
 import { useChronicles } from '../../app/ChroniclesContext';
 import { t } from '../../i18n';
+import { useLockedChronicleIds } from './lockedCharacter';
 import './profile.css';
 
 /**
@@ -81,12 +82,15 @@ function GhoulCreate({ domitorId }) {
 /** Phase 1 character creation wizard inside the shell, with a short prep guide; ?ghoul_of=<id> forges a ghoul. */
 export default function CharacterCreatePage() {
   const navigate = useNavigate();
+  const api = useApi();
   const { token, user, refreshUser } = useAuth();
   const { chronicles, reload } = useChronicles();
   const { toast } = useToast();
   const [params] = useSearchParams();
   const chronicleId = params.get('chronicle');
   const ghoul = params.has('ghoul_of');
+  // A ghoul has no chronicle of its own: the one-locked-character rule doesn't apply to it.
+  const lockedIds = useLockedChronicleIds(api, !ghoul);
   return (
     <>
       <TopBar title={ghoul ? t('profile:ghoul.title', 'New ghoul') : t('profile:create.title', 'New character')} icon="quill" />
@@ -117,6 +121,7 @@ export default function CharacterCreatePage() {
             campaigns={chronicles}
             user={user}
             initialCampaignId={chronicleId}
+            lockedChronicleIds={lockedIds}
             onCancel={() => navigate(chronicleId ? `/c/${chronicleId}` : '/profile/characters')}
             onDone={async (body, campaignId) => {
               await refreshUser();

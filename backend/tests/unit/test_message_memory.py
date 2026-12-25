@@ -196,3 +196,15 @@ def test_greek_retry_counts_the_time_of_failed_attempts(monkeypatch):
     text, fix = smr.SmartModelRouter._fix_greek_script(
         "καλη漢μέρα", "storyteller_el", res, [], {}, 85, time.monotonic() - 83)
     assert fix == "stripped" and "漢" not in text and calls == []
+
+
+def test_a_stripped_greek_reply_is_still_marked_as_cut():
+    from services import smart_model_router as smr
+    from services.ai_providers import CutText
+
+    def fix(text):
+        res = {"ms": 8000, "provider": "lm_studio", "model": "m"}
+        return smr.SmartModelRouter._fix_greek_script(text, "storyteller_el", res, [], {}, 85, time.monotonic() - 83)[0]
+
+    assert isinstance(fix(CutText("Σε κοιτά. Ο φρουρός γυ漢ρίζ")), CutText)
+    assert type(fix("Σε κοιτά. γυ漢ρίζει.")) is str

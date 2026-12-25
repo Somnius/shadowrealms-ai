@@ -122,3 +122,36 @@ def test_campaign_settings_route(api):
     assert out["can_edit"] is False and out["settings"]["max_clip_seconds"] == 60
     assert out["effective"]["dice"] is False and out["effective"]["ooc"] is False
     assert out["effective"]["storyteller"] is True
+
+
+def test_an_unknown_narrator_is_refused(api, monkeypatch):
+    from services import speech_client
+
+    url = "/api/campaigns/10/voice-settings"
+    speech = {"asked": 0, "answer": (200, {"voices": [{"id": "en_US-lessac-medium"}, {"id": "el-kostas"}],
+                                           "cloud_voices": [{"id": "gemini-Kore"}]})}
+
+    def call_json(method, path, body=None):
+        speech["asked"] += 1
+        if speech["answer"] is None:
+            raise speech_client.SpeechUnavailable("down")
+        return speech["answer"]
+
+    monkeypatch.setattr(speech_client, "call_json", call_json)
+    for bad in ("no-such-voice", "gemini-Nobody"):
+        r = api("PUT", url, 2, {"narrator_voice_en": bad, "max_clip_seconds": 60})
+        assert r.status_code == 400 and r.get_json()["error"] == "unknown voice"
+    assert api("GET", url, 2).get_json()["settings"]["max_clip_seconds"] == 180
+    good = {"narrator_voice_en": "en_US-lessac-medium", "narrator_voice_el": "gemini-Kore", "narrator_voice_en_gb": None}
+    assert api("PUT", url, 2, good).status_code == 200
+    # a saved voice that left the catalog doesn't block the other settings
+    speech["answer"] = (200, {"voices": [], "cloud_voices": []})
+    speech["asked"] = 0
+    r = api("PUT", url, 2, {**good, "max_clip_seconds": 60})
+    assert r.status_code == 200 and r.get_json()["settings"]["max_clip_seconds"] == 60 and speech["asked"] == 0
+    # nor does a speech service that is down or answers with an error
+    for answer in (None, (503, {})):
+        speech["answer"] = answer
+        r = api("PUT", url, 2, {"narrator_voice_el": "el-kostas", "allow_phone_stt": False})
+        assert r.status_code == 200 and r.get_json()["settings"]["allow_phone_stt"] is False
+        api("PUT", url, 2, {"narrator_voice_el": None, "allow_phone_stt": True})

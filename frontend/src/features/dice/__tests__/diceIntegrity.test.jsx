@@ -100,3 +100,24 @@ test('reroll toast text shows the Willpower spent from the response', () => {
   expect(willpowerSpentText({ willpower_spent: true, roll_result: { willpower_cost: 'superficial' } })).toBe('Willpower −1 (Superficial damage).');
   expect(willpowerSpentText({ willpower_spent: true, roll_result: { willpower_cost: 'aggravated' } })).toMatch(/^Willpower −1 \(Aggravated/);
 });
+
+test('the last V5 roll carries the id of its animation, from the saved rows or the rows posted here', async () => {
+  const roll_result = { rules_edition: 'v5', can_reroll: true, roll_id: 5 };
+  const rows = [
+    { id: 10, ai_message_kind: 'dice_animation_hidden:a1', content: '{}' },
+    { id: 11, ai_message_kind: 'dice_roll_hidden:a1', content: 'rolled' },
+  ];
+  const saved = setup(jest.fn(async () => ({ ok: true, status: 200, data: { roll_result, server_posted: true, message_ids: [10, 11], messages: rows } })));
+  await act(async () => {
+    await saved.result.current.roll(form);
+  });
+  expect(saved.result.current.lastV5Roll).toMatchObject({ roll_id: 5, animationId: 'a1' });
+
+  const older = setup(jest.fn(async () => ({ ok: true, status: 200, data: { roll_result, chat_message: 'rolled', data: { id: 1 } } })));
+  await act(async () => {
+    await older.result.current.roll(form);
+  });
+  const marker = older.startFromMarker.mock.calls[0][0];
+  expect(marker.animation_id).toBeTruthy();
+  expect(older.result.current.lastV5Roll.animationId).toBe(marker.animation_id);
+});

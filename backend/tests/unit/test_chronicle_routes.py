@@ -157,7 +157,7 @@ def test_rooms_checked_again_when_read(api):
 def test_exports(api):
     write(api)
     r = api("GET", "/api/campaigns/10/chronicle.md", HELPER_IN)
-    assert r.status_code == 200 and r.mimetype == "text/markdown"
+    assert r.status_code == 200 and r.headers["Content-Type"] == "text/markdown; charset=utf-8"
     assert "filename*=UTF-8''" in r.headers["Content-Disposition"]
     body = r.get_data(as_text=True)
     assert body.startswith("# Athens: Blood and Concrete — Το χρονικό ως τώρα")
@@ -195,7 +195,8 @@ def test_archive_on_delete_and_downloads(api):
     assert "κάθε γραμμή συνομιλίας" in minutes
     assert row["nights_written"] == 4 and row["storyteller_id"] == ST and row["deleted_by"] == ADMIN
     # downloads: site admins always, the deleting Storyteller for 30 days, nobody else
-    assert api("GET", f"/api/chronicle-archives/{aid}/minutes", ADMIN).status_code == 200
+    r = api("GET", f"/api/chronicle-archives/{aid}/minutes", ADMIN)
+    assert r.status_code == 200 and r.headers["Content-Type"] == "text/markdown; charset=utf-8"
     assert api("GET", f"/api/chronicle-archives/{aid}/transcript", ST).status_code == 200
     assert api("GET", f"/api/chronicle-archives/{aid}/minutes", PLAYER).status_code == 404
     assert api("GET", f"/api/chronicle-archives/{aid}/minutes", HELPER_IN).status_code == 404

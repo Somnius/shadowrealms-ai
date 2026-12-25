@@ -562,9 +562,11 @@ def contested_roll(campaign_id):
         if edition != V5 and (difficulty < 2 or difficulty > 10):
             return jsonify({'error': 'difficulty must be between 2 and 10'}), 400
         if location_id is not None:
-            ok = _location_leniency(cursor, campaign_id, location_id)[0]
-            if not ok:
-                return jsonify({'error': 'Location not found in this campaign'}), 400
+            # same rules as the other rolls: the room exists, is open, and the player isn't banned
+            try:
+                check_room(cursor, user_id, campaign_id, location_id)
+            except DicePostError as e:
+                return jsonify(e.payload), e.status
         for cid in (attacker_cid, defender_cid):
             if cid is not None:
                 cursor.execute(

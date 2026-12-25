@@ -32,6 +32,7 @@ from services.rules_edition import (
     rules_edition_label,
     storyteller_rules_brief,
 )
+from services.ai_providers import CutText, trim_cut_reply
 from services.character_prompt import format_character_for_prompt
 from services import dice_pools
 from services.assistant_grants import grant_assistant_reply
@@ -808,6 +809,16 @@ SEMANTIC_BUDGET_SHARE = 0.10
 # Share of the prompt budget the Storyteller's chronicle memory may take (services/chronicle_memory.py
 # also caps it at 1,500 tokens); it counts as a fixed part, so the history gets the rest.
 CHRONICLE_BUDGET_SHARE = 0.25
+# Reply tokens to reserve per word when the model is told a word limit, by reply language. Measured on
+# a scene with dialogue: English 1.2 (Qwen4), Greek 1.6 (Krikri) and 2.4 (Qwen4, when it stands in);
+# the rest is room for models that write past the limit.
+TOKENS_PER_WORD = {'en': 1.7, 'el': 2.5}
+
+
+def reply_length_rule(max_tokens: int, language: str) -> str:
+    """The reply size as words the model can keep to, so fewer replies are cut at max_tokens."""
+    words = int(max_tokens / TOKENS_PER_WORD.get(language, TOKENS_PER_WORD['en'])) // 10 * 10
+    return f"Length: keep the whole reply under {words} words and finish its last sentence."
 
 
 def _storyteller_reply(mode: str, message: str, campaign_id: int, location_id: int = None,
@@ -875,6 +886,7 @@ def _storyteller_reply(mode: str, message: str, campaign_id: int, location_id: i
             fixed.append(reply_context)
         fixed.append(cfg['outro'])
         fixed.append(sp.IN_WORLD_RULE)
+        fixed[-1] += "\n" + reply_length_rule(cfg['llm']['max_tokens'], reply_language)
         if roll_rule:  # last, with the in-world rule: the roll tag is its one exception
             fixed[-1] += "\n" + roll_rule
 
@@ -916,7 +928,11 @@ def _storyteller_reply(mode: str, message: str, campaign_id: int, location_id: i
             'ai_role': 'storyteller',
             'rag_budget_tokens': rag_budget,
         }
-        return llm_service.generate_response(message, llm_context, dict(cfg['llm']), raise_on_error=True)
+        reply = llm_service.generate_response(message, llm_context, dict(cfg['llm']), raise_on_error=True)
+        if isinstance(reply, CutText):
+            logger.info("Storyteller reply (%s) hit the token limit; ended at its last complete sentence", mode)
+            return trim_cut_reply(reply)
+        return reply
     except Exception as e:
         logger.error(f"Error generating {mode} response: {e}")
         return None

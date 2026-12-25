@@ -18,6 +18,7 @@ from services.request_validation import RequestValidationError
 READOUT_KINDS = ("storyteller", "ic", "ooc", "dice")
 OVERRIDE_KINDS = READOUT_KINDS + ("actions",)
 RATE_RANGE = (0.75, 2.0)
+NARRATOR_KEYS = ("narrator_voice_en", "narrator_voice_en_gb", "narrator_voice_el")
 CLIP_SECONDS_RANGE = (10, 180)
 VOICE_ID_MAX = 80
 
@@ -117,7 +118,7 @@ def validate_user_voice_settings(data: Any, current: Any = None) -> Dict[str, An
 
 def _apply_campaign(out: Dict[str, Any], data: Dict[str, Any], strict: bool) -> None:
     for key, value in data.items():
-        if key in ("narrator_voice_en", "narrator_voice_en_gb", "narrator_voice_el"):
+        if key in NARRATOR_KEYS:
             if value is None or (isinstance(value, str) and 0 < len(value.strip()) <= VOICE_ID_MAX):
                 out[key] = value.strip() if isinstance(value, str) else None
             elif strict:

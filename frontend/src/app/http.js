@@ -335,7 +335,7 @@ export function authErrorText(data, fallback) {
   if (code === 'INVALID_CREDENTIALS') return t('auth:error.credentials', 'Wrong username or password.');
   if (code === 'ACCOUNT_DISABLED') return t('auth:error.disabled', 'This account is disabled. Contact an administrator.');
   if (code === 'ALREADY_REGISTERED' || code === 'USERNAME_TAKEN' || code === 'EMAIL_TAKEN') return t('auth:error.taken', 'That username or email is already registered.');
-  if (code === 'USERNAME_INVALID') return t('auth:error.username', 'Username must be 3–150 characters, without spaces.');
+  if (code === 'USERNAME_INVALID') return t('auth:error.username', 'Username must be 3–150 characters, without spaces or invisible characters.');
   if (code === 'INVALID_INVITE') return t('auth:error.invite', 'Invalid invite code. This attempt has been recorded; ask an admin for a valid code.');
   if (code === 'EMAIL_INVALID') return t('auth:error.email', 'Enter a valid email address.');
   return errorText(data, fallback);

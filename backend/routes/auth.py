@@ -345,6 +345,8 @@ def login():
     password = data.get('password')
     if not isinstance(username, str) or not isinstance(password, str) or not username.strip() or not password:
         return jsonify({'error': 'Username and password are required'}), 400
+    if '\x00' in username or '\x00' in password:  # no account can have one, and PostgreSQL refuses it
+        return jsonify({'error': GENERIC_LOGIN_ERROR, 'code': 'INVALID_CREDENTIALS'}), 401
     username = username.strip()[:MAX_USERNAME]
     password = password[:1024]
     ip = client_ip()

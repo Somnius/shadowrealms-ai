@@ -613,6 +613,8 @@ def save_message(campaign_id, location_id):
         content = data.get('content')
         if not isinstance(content, str):
             return jsonify({'error': 'Message content must be a string'}), 400
+        if '\x00' in content:  # PostgreSQL can't store it
+            return jsonify({'error': 'Message content has a character that is not allowed'}), 400
         # ic, ooc, action; system only from site admins (checked below)
         message_type = data.get('message_type')
         if message_type is None:
@@ -683,6 +685,7 @@ def save_message(campaign_id, location_id):
         if original is not None:
             if (not isinstance(original, dict) or role != 'user'
                     or not isinstance(original.get('text'), str) or not original['text'].strip()
+                    or '\x00' in original['text']
                     or len(original['text']) > translation.MAX_CHARS or original.get('lang') not in ('en', 'el')):
                 return jsonify({'error': 'original must be {text, lang: en|el}'}), 400
 

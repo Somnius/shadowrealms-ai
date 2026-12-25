@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { overlayFromMarker } from '../../dice/diceMarker';
 import { diceAnimationId, isMarker } from '../chat/messageModel';
 
@@ -57,11 +57,12 @@ function parseMarker(msg) {
  * (dice_animation[_hidden]:<id>) start the overlay on every client; the final roll line stays hidden
  * until the reveal time so nobody sees the result before the dice land.
  *
- * Returns { overlay, dismiss, startFromMarker, hiddenMessageIds:Set<string>, onSettled(cb) }.
+ * Returns { overlay, dismiss, startFromMarker, hiddenMessageIds:Set<string>, isRolling(animationId) }.
+ * isRolling: that roll's dice are still in the air (false once they land or the player closes them).
  */
 export function useDiceOverlay(messages, { onSettle } = {}) {
   const [overlay, setOverlay] = useState(CLOSED);
-  const [pending, setPending] = useState({});
+  const [pending, setPending] = useState({}); // animation id -> 'rolling' | 'dismissed'
   const processed = useRef(new Set());
   const pendingTimers = useRef({});
   const onSettleRef = useRef(onSettle);
@@ -77,7 +78,7 @@ export function useDiceOverlay(messages, { onSettle } = {}) {
     const revealAtMs = Math.min(startedAtMs + durationMs, Date.now() + durationMs);
     const remaining = revealAtMs - Date.now();
     if (remaining <= 0) return; // missed the window (history load / slow poll): just show the result
-    setPending((p) => ({ ...p, [animId]: true }));
+    setPending((p) => ({ ...p, [animId]: 'rolling' }));
     if (pendingTimers.current[animId]) clearTimeout(pendingTimers.current[animId]);
     pendingTimers.current[animId] = setTimeout(() => {
       setPending((p) => {
@@ -105,7 +106,8 @@ export function useDiceOverlay(messages, { onSettle } = {}) {
   }, []);
 
   // New marker rows (own rolls are started locally before they're posted; processed ids dedupe).
-  useEffect(() => {
+  // Before the paint, so the result of the roll never flashes up ahead of its animation.
+  useLayoutEffect(() => {
     for (const m of messages || []) {
       if (!isMarker(m)) continue;
       const marker = parseMarker(m);
@@ -157,7 +159,13 @@ export function useDiceOverlay(messages, { onSettle } = {}) {
     return ids;
   }, [messages, pending]);
 
-  const dismiss = useCallback(() => setOverlay((prev) => ({ ...prev, visible: false })), []);
+  const shownId = overlay.animationId;
+  const dismiss = useCallback(() => {
+    setOverlay((prev) => ({ ...prev, visible: false }));
+    setPending((p) => (p[shownId] ? { ...p, [shownId]: 'dismissed' } : p));
+  }, [shownId]);
 
-  return { overlay, dismiss, startFromMarker, hiddenMessageIds };
+  const isRolling = useCallback((animId) => pending[animId] === 'rolling', [pending]);
+
+  return { overlay, dismiss, startFromMarker, hiddenMessageIds, isRolling };
 }

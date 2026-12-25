@@ -260,3 +260,79 @@ def test_long_message_with_a_failed_piece_stores_nothing(api):  # noqa: F811
 def test_translate_refuses_what_it_would_have_to_cut():
     with pytest.raises(ValueError):
         tr.translate("a" * (tr.MAX_CHARS + 1), "en", "el", _echo([]))
+
+
+class _Names:
+    """A cursor that answers chronicle_names(): one list of names per table."""
+
+    def __init__(self, **tables):
+        self.tables = tables
+
+    def execute(self, sql, params=()):
+        self.rows = self.tables.get(sql.split(" FROM ")[1].split()[0], [])
+
+    def fetchall(self):
+        return [{"name": n} for n in self.rows]
+
+
+def test_everyday_words_of_a_name_are_not_names():
+    names = tr.chronicle_names(_Names(
+        characters=["Old Tom", "ΑΠΌ Χίος"], npcs=["Prince Marcus", "Ο Γέρος της Πλάκας"],
+        locations=["The Bell Tower", "The Crypt", "Στο Λιμάνι", "Οι Κατακόμβες", "Πίσω από την Αγορά", "Our Lady, The Church",
+                   "Behind the Altar", "Between Two Worlds", "Γύρω από την Πλατεία"]), 1)
+    for full in ("The Crypt", "The Bell Tower", "Στο Λιμάνι", "Prince Marcus", "Old Tom"):
+        assert full in names
+    for part in ("Crypt", "Bell", "Tom", "Χίος", "Marcus", "Γέρος", "Λιμάνι", "Κατακόμβες", "Αγορά", "Altar", "Worlds", "Πλατεία"):
+        assert part in names
+    assert not {"The", "Old", "ΑΠΌ", "Prince", "Στο", "Οι", "Ο", "Πίσω", "Our", "Behind", "Between", "Two", "Γύρω"} & set(names)
+
+
+def test_a_line_that_starts_like_a_room_is_translated():
+    names = tr.chronicle_names(_Names(locations=["The Crypt", "Το Παλιό Λιμάνι"]), 1)
+    calls = []
+    line = "The old cathedral stands empty tonight."
+    assert tr.translate(line, "en", "el", fake_gen(calls), names)[0] == "Καλησπέρα"
+    assert calls[0][1][-1]["content"] == tr.wrap(line)  # nothing hidden from the model
+    line = "Το αίμα είναι χρέος. Παλιό χρέος."
+    assert tr.protect(line, tr.find_names(line, names)) == (line, [])
+    line = "We wait in The Crypt."
+    assert tr.protect(line, tr.find_names(line, names)) == ("We wait in ⟦1⟧.", ["The Crypt"])
+
+
+@pytest.fixture
+def worker(api, monkeypatch):  # noqa: F811
+    """schedule() runs its job at once; the model's answer comes from worker["gen"]."""
+    _setup(api)
+    monkeypatch.setattr(tr, "_unusable", {})
+    monkeypatch.setattr(tr, "_executor", lambda: type("Now", (), {"submit": staticmethod(lambda job: job())}))
+    box, real = {}, tr.run_job
+    monkeypatch.setattr(tr, "run_job", lambda mid, langs: real(
+        mid, langs, get_db=lambda: Conn(api.raw), generate=box["gen"]))
+    return box
+
+
+POLL = "/api/voice/translations?campaign_id=10&location_id=100&ids=1&lang=el"
+
+
+def test_an_unusable_answer_is_not_asked_for_on_every_poll(api, worker):  # noqa: F811
+    calls = []
+    worker["gen"] = fake_gen(calls, "")
+    pending = [api("GET", POLL, 3).get_json()["pending"] for _ in range(5)]
+    assert len(calls) == tr.MAX_UNUSABLE and pending == [[1]] * tr.MAX_UNUSABLE + [[]] * (5 - tr.MAX_UNUSABLE)
+    # a listener who hears in Greek gets the original instead of waiting for ever
+    api.raw.execute("UPDATE users SET voice_settings = '{\"hear_lang\": \"el\"}' WHERE id = 5")
+    api.raw.commit()
+    r = api("POST", "/api/voice/tts/jobs", 5, {"message_id": 1}).get_json()
+    assert r["state"] in ("queued", "done") and len(calls) == tr.MAX_UNUSABLE
+
+
+def test_a_model_that_was_away_is_asked_again(api, worker):  # noqa: F811
+    def away(*a):
+        raise RuntimeError("model away")
+
+    worker["gen"] = away
+    for _ in range(tr.MAX_UNUSABLE + 2):
+        assert api("GET", POLL, 3).get_json()["pending"] == [1]
+    worker["gen"] = fake_gen([])
+    api("GET", POLL, 3)
+    assert api("GET", POLL, 3).get_json()["translations"]["1"]["el"]["text"] == "Καλησπέρα"

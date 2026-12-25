@@ -5,6 +5,7 @@ import pytest
 from services import ai_providers as ap
 from services import ai_roles
 from services import storyteller_prompt as sp
+from tests.unit.test_roll_explainer import ai_routes, stub_psycopg  # noqa: F401 - fixtures
 
 
 def rows(n, long_reply=False):
@@ -103,3 +104,55 @@ def test_storyteller_reply_sends_the_in_world_rule():
 
     src = (pathlib.Path(__file__).resolve().parents[2] / "routes" / "ai.py").read_text()
     assert "fixed.append(sp.IN_WORLD_RULE)" in src
+
+
+# --- the reply's length (routes/ai.py) ----------------------------------------------------------
+
+
+@pytest.fixture
+def storyteller(ai_routes, monkeypatch):  # noqa: F811
+    """_storyteller_reply with a fake model service: storyteller(answer, message) -> (reply, system prompt)."""
+    import services.language as language
+
+    monkeypatch.setattr(ai_routes, "get_campaign_context", lambda cid: "CAMPAIGN")
+    monkeypatch.setattr(ai_routes, "get_character_context", lambda uid, cid: {
+        "has_character": True, "formatted": "CHARACTER", "row": {}, "rules_edition": "v5"})
+    monkeypatch.setattr(ai_routes.dice_pools, "prompt_block", lambda row, ed: "POOLS")
+    monkeypatch.setattr(ai_routes, "get_campaign_rules", lambda cid: ("v5", "vampire"))
+    monkeypatch.setattr(ai_roles, "storyteller_context_tokens", lambda: 8192)
+    monkeypatch.setattr(language, "user_ui_language", lambda uid: None)
+    from services import chronicle_memory
+
+    monkeypatch.setattr(chronicle_memory, "storyteller_block", lambda *a: ("", 0))
+
+    def reply(answer, message="what now?", mode="efficient"):
+        seen = {}
+
+        class LLM:
+            def generate_response(self, message, context, config, raise_on_error=False):
+                seen["system"] = context["system_prompt"]
+                return answer
+
+        monkeypatch.setattr(ai_routes, "get_llm_service", lambda: LLM())
+        return ai_routes._storyteller_reply(mode, message, 3, None, 7), seen["system"]
+
+    return reply
+
+
+def test_only_a_cut_storyteller_reply_is_trimmed(storyteller):
+    text = "The guard turns. [[roll: Dexterity + Ste"
+    assert storyteller(ap.CutText(text))[0] == "The guard turns."
+    assert storyteller("The guard turns and wai")[0] == "The guard turns and wai"  # not cut: as the model wrote it
+
+
+def test_the_word_limit_fits_the_token_limit_and_leaves_the_roll_rule_last(storyteller, ai_routes):  # noqa: F811
+    from services import dice_pools
+
+    for mode, en, el in (("efficient", 150, 100), ("balanced", 300, 200), ("full", 600, 400)):
+        assert f"under {en} words" in storyteller("ok", mode=mode)[1]
+        system = storyteller("ok", "Τι βλέπω στο δωμάτιο τώρα;", mode)[1]
+        assert f"under {el} words" in system
+        tokens = ai_routes.STORYTELLER_MODES[mode]["llm"]["max_tokens"]
+        assert en * 1.3 < tokens and el * 2.4 < tokens  # tokens per word, measured
+        assert system.index(sp.IN_WORLD_RULE) < system.index("Length: ") < system.index("Dice: when")
+        assert system.endswith(dice_pools.roll_instruction("v5"))

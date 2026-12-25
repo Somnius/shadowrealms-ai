@@ -976,6 +976,7 @@ function AdminPage({ token, user, displayTimezone = null, onAdminOpenCampaign = 
         <li><strong>{t('admin:nav.moderation', 'Moderation log')}</strong> — {t('admin:home.moderation', 'recent admin actions for audit and follow-up.')}</li>
         <li><strong>{t('admin:nav.security', 'Logins & lockouts')}</strong> — {t('admin:home.security', 'unlock an account or address after failed sign-ins; read the login audit (sign-ins, failures, lockouts, logouts).')}</li>
         <li><strong>{t('admin:nav.ai', 'AI system')}</strong> — {t('admin:home.ai', 'local model, global master prompt, model per role, cloud keys, classifier and embeddings.')}</li>
+        <li><strong>{t('admin:nav.backups', 'Backups')}</strong> — {t('admin:home.backups', 'the site’s backups: see the list, download or delete one, and make a new one where the install allows it.')}</li>
         <li><strong>{t('laya:nav', 'Laya')}</strong> — {t('laya:home', 'label player chat and measure how well the Laya classifier does on it.')}</li>
       </ul>
     </div>

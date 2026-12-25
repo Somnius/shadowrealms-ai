@@ -31,8 +31,9 @@ CREATE TABLE dice_rolls (
 );
 CREATE TABLE locations (
     id INTEGER PRIMARY KEY, campaign_id INTEGER, is_active INTEGER DEFAULT 1,
-    dice_leniency_floor INTEGER, dice_leniency_v5 TEXT
+    dice_leniency_floor INTEGER, dice_leniency_v5 TEXT, is_open INTEGER DEFAULT 1, closure_reason TEXT
 );
+INSERT INTO locations (id, campaign_id, is_open) VALUES (50, 11, 1), (51, 11, 0), (52, 10, 1);
 INSERT INTO users (id, username, role) VALUES (1, 'admin', 'admin'), (2, 'st', 'player'),
     (3, 'player', 'player'), (4, 'outsider', 'player');
 INSERT INTO campaigns (id, name, game_system, rules_edition, created_by) VALUES
@@ -283,3 +284,25 @@ def test_the_reason_is_capped(api):
     r = api.post("/api/campaigns/11/roll/contested", 3,
                  {"attacker_pool": 1, "defender_pool": 1, "action_description": "x" * 201})
     assert r.status_code == 400
+
+
+def test_contested_roll_follows_the_room_rules(api, monkeypatch):
+    from services import ooc_monitor
+
+    banned = {"value": False}
+    monkeypatch.setattr(ooc_monitor, "create_ooc_monitor", lambda: types.SimpleNamespace(
+        check_user_ban=lambda *a: (banned["value"], "Wait an hour")))
+
+    def roll(uid, room):
+        return api.post("/api/campaigns/11/roll/contested", uid,
+                        {"attacker_pool": 2, "defender_pool": 2, "location_id": room})
+
+    assert roll(3, 50).status_code == 200
+    r = roll(3, 51)
+    assert r.status_code == 403 and r.get_json()["error"] == "location_closed"
+    assert roll(2, 51).status_code == 200  # the Storyteller, as with other rolls
+    assert roll(3, 52).status_code == 400  # another chronicle's room
+    banned["value"] = True
+    r = roll(3, 50)
+    assert r.status_code == 403 and r.get_json()["ban_message"] == "Wait an hour"
+    assert api.raw.execute("SELECT DISTINCT location_id, user_id FROM dice_rolls ORDER BY 1").fetchall() == [(50, 3), (51, 2)]

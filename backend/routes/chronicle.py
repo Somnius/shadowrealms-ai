@@ -308,7 +308,8 @@ def _disposition(filename):
 
 
 def _markdown_response(text, filename):
-    return Response(text, mimetype="text/markdown; charset=utf-8",
+    # no charset here: Werkzeug adds it to text/* by itself
+    return Response(text, mimetype="text/markdown",
                     headers={"Content-Disposition": _disposition(filename), "Cache-Control": "no-store"})
 
 
@@ -1068,7 +1069,7 @@ def download_archive(archive_id, which):
         if not path:
             return jsonify({"error": "missing"}), 410
         name = _file_name(row["campaign_name"], which)
-        return send_file(path, mimetype="text/markdown; charset=utf-8", as_attachment=True, download_name=name)
+        return send_file(path, mimetype="text/markdown", as_attachment=True, download_name=name)
     finally:
         conn.close()
 

@@ -51,10 +51,16 @@ function Footer() {
             ShadowRealms AI
           </span>
           {' '}
-          <span 
+          <button
+            type="button"
             onClick={() => setShowReadme(true)}
             style={{ 
               color: 'var(--sr-arcane-400)',
+              // a button's own defaults (and the phone rules for buttons) would change the badge's look
+              fontFamily: 'inherit',
+              lineHeight: 'inherit',
+              minHeight: 0,
+              margin: 0,
               fontSize: '12px',
               padding: '2px 8px',
               background: 'rgba(157, 78, 221, 0.2)',
@@ -72,12 +78,12 @@ function Footer() {
             onMouseOut={(e) => {
               e.target.style.background = 'rgba(157, 78, 221, 0.2)';
               e.target.style.transform = 'scale(1)';
-              e.target.style.boxShadow = 'none';
+              e.target.style.boxShadow = ''; // not 'none': that would hide the keyboard focus ring
             }}
             title={t('footer:readmeTitle', 'Show the README')}
           >
             {displayVersion}
-          </span>
+          </button>
         </div>
 
         {/* Creator Info */}

@@ -60,6 +60,15 @@ test('renders one tab per admin section, no separate sidebar', async () => {
   await waitFor(() => expect(global.fetch).toHaveBeenCalled());
 });
 
+test('the Overview describes every other tab, in tab order', async () => {
+  mount('/admin');
+  await flush();
+  const tabs = screen.getAllByRole('tab').map((el) => el.textContent);
+  const listed = [...document.querySelectorAll('.sr-admin__home li strong')].map((el) => el.textContent);
+  expect(listed).toContain('Backups');
+  expect(listed).toEqual(tabs.slice(1));
+});
+
 test('clicking a tab opens that section and its URL', async () => {
   const user = setupUser();
   mount('/admin');

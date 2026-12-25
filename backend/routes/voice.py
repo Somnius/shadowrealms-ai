@@ -46,6 +46,7 @@ from services import cloud_voices, gemini_keys, speech_client, stt_engine, trans
 from services.request_validation import RequestValidationError
 from services.voice_tts import PREVIEW_TEXT, guess_lang, readout_kind, tts_bodies
 from services.voice_settings import (
+    NARRATOR_KEYS,
     effective_readout,
     normalize_campaign_voice_settings,
     normalize_user_voice_settings,
@@ -130,6 +131,27 @@ def _campaign_access(cursor, campaign_id, user_id):
     return row, is_admin or is_creator
 
 
+def _unknown_narrator(body, current):
+    """Whether the body newly picks a narrator voice the speech service doesn't have. A voice that was
+    saved before is not checked again, and without the service nothing can be: the settings still save
+    (an unknown narrator is spoken by the default one)."""
+    if not isinstance(body, dict):
+        return False
+    old = normalize_campaign_voice_settings(current)
+    new = {v.strip() for k, v in body.items()
+           if k in NARRATOR_KEYS and isinstance(v, str) and v.strip() and v.strip() != old[k]}
+    if not new:
+        return False
+    try:
+        status, data = speech_client.call_json("GET", "/voices")
+    except speech_client.SpeechUnavailable:
+        return False
+    if status != 200:
+        return False
+    known = {v.get("id") for v in (data.get("voices") or []) + (data.get("cloud_voices") or [])}
+    return bool(new - known)
+
+
 @voice_bp.route("/campaigns/<int:campaign_id>/voice-settings", methods=["GET", "PUT"])
 @jwt_required()
 def campaign_voice_settings(campaign_id):
@@ -146,13 +168,16 @@ def campaign_voice_settings(campaign_id):
         if request.method == "PUT":
             if not can_edit:
                 return jsonify({"error": "Only the Storyteller can change this"}), 403
+            body = request.get_json(silent=True)
+            if _unknown_narrator(body, current):  # before the row lock: the speech service may be slow
+                return jsonify({"error": "unknown voice"}), 400
             if os.getenv("DATABASE_TYPE", "sqlite").lower() == "postgresql":
                 # merged onto the stored settings: two saves at once must not undo each other
                 cursor.execute("SELECT voice_settings FROM campaigns WHERE id = %s FOR UPDATE", (campaign_id,))
                 current = (cursor.fetchone() or {}).get("voice_settings")
             was_on = normalize_campaign_voice_settings(current)["site_cloud_voices"]
             try:
-                current = validate_campaign_voice_settings(request.get_json(silent=True), current)
+                current = validate_campaign_voice_settings(body, current)
             except RequestValidationError as e:
                 return jsonify({"error": e.public_message}), 400
             if current["site_cloud_voices"] and not was_on and not is_admin:
@@ -299,8 +324,8 @@ def _in_hear_lang(cursor, msg, user_settings):
     row = translation.get_rows(cursor, [msg["id"]]).get(int(msg["id"]), {}).get(hear)
     if row:
         return {**msg, "content": row["text"], "lang": hear}, False
-    translation.schedule(msg["id"], [hear])
-    return msg, True
+    # nothing to wait for once the translator gave up on this line: the original is read
+    return msg, translation.schedule(msg["id"], [hear])
 
 
 def _dice_marker(cursor, msg):
