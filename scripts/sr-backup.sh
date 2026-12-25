@@ -238,7 +238,10 @@ restore() {
   [ "$was_install" = "$MODE" ] || { rm -rf "$t"; die "$name is from the $was_install install, this is $MODE"; }
   pg_up || { rm -rf "$t"; die "PostgreSQL doesn't start, nothing was changed"; }
   [ "$(pg_version | cut -d. -f1)" = "$was_pg" ] || { rm -rf "$t"; die "$name is from PostgreSQL $was_pg, this server is $(pg_version)"; }
-  if [ -f "$t/chroma.tar.gz" ]; then mkdir "$t/chroma" && tar -C "$t/chroma" -xzf "$t/chroma.tar.gz"; fi
+  if [ -f "$t/chroma.tar.gz" ]; then
+    { mkdir "$t/chroma" && tar -C "$t/chroma" -xzf "$t/chroma.tar.gz"; } \
+      || { rm -rf "$t"; die "the ChromaDB copy can't be unpacked, nothing was changed"; }
+  fi
   # the ChromaDB folder is swapped by renaming it, which needs its parent (on Docker it can be root's)
   if [ -d "$t/chroma" ] && [ ! -w "$(dirname "$CHROMA_DIR")" ]; then
     rm -rf "$t"; die "$(dirname "$CHROMA_DIR") isn't writable by $(id -un), nothing was changed (sudo chown $(id -un) it)"
@@ -295,7 +298,10 @@ restore() {
   rm -rf "$t"
   site_ctl start
   if [ -n "$old" ] && [ -d "$old" ]; then
-    rm -rf "$old" 2>/dev/null || echo "sr-backup: couldn't remove $old (owned by another user?): remove it by hand" >&2
+    # on Docker, ChromaDB's own folders belong to root: a backend container can remove them
+    rm -rf "$old" 2>/dev/null \
+      || { [ "$MODE" != native ] && docker compose run --rm --no-deps -T --entrypoint rm backend -rf "/app/data/$(basename "$old")" >/dev/null 2>&1; } \
+      || echo "sr-backup: couldn't remove $old (owned by another user?): remove it by hand" >&2
   fi
   echo "restored $name"
 }

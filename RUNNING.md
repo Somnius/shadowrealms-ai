@@ -53,7 +53,7 @@ Every container has `restart: ${SR_RESTART:-unless-stopped}` in `docker-compose.
 - `autostart on` (`SR_RESTART=unless-stopped`): running containers come back as soon as Docker starts. Docker itself starts through its socket the first time anything runs a `docker` command (even `docker ps`), so after a reboot the site often comes back without you doing anything.
 - `autostart off` (`SR_RESTART=no`): the containers never start on their own; the site is up only after `./site.sh start`. Use it when the machine is mainly a workstation and the site runs only when you want to play.
 
-The switch saves `SR_RESTART` in `.env` and applies it to the existing containers at once (`docker update --restart`), so nothing has to be recreated. A container stopped with `./site.sh stop` stays stopped either way.
+The switch saves `SR_RESTART` in `.env` and applies it to the existing containers at once (`docker update --restart`), so they keep running. The next `./site.sh start` recreates them once with the new setting; no data is lost. A container stopped with `./site.sh stop` stays stopped either way.
 
 ## When something is wrong
 
@@ -62,7 +62,15 @@ The switch saves `SR_RESTART` in `.env` and applies it to the existing container
 - **The site loads but the Storyteller doesn't answer:** the AI server is down. Run `./site.sh status`: with the local gate, `systemctl --user start llama-swap oc-gate`; with LM Studio, the model may not be loaded. In a chronicle chat, `/ai health` checks the AI servers and ChromaDB. The first message after a while can take ~30 s while the model loads.
 - **After a code update:**
   - Native: `./site.sh update`. It runs `native/build.sh` (only what changed is installed), builds the frontend with `npm` into `~/.local/share/shadowrealms/web` and restarts. If the runtime or the frontend doesn't build, the site keeps running with the old frontend.
-  - Docker: `./scripts/build-frontend.sh` for the frontend, and `docker compose up -d --build --force-recreate backend` for the backend. Don't run these on a native install: they start containers beside it.
+  - Docker (make a backup first, `./scripts/sr-backup.sh create`): set `VERSION` in your `.env` to the version in `env.template` (the site shows that number), then
+
+    ```bash
+    docker compose --profile dev build frontend     # the npm packages
+    ./scripts/build-frontend.sh
+    docker compose --profile voice up -d --build    # without --profile voice if you don't use the voices
+    ```
+
+    The database is brought up to date when the backend starts. Don't run these on a native install: they start containers beside it.
 - **`data/` belongs to root (Docker):** Docker made the folders itself, on a first start with plain `docker compose up`. Backups and the voices then fail with "permission denied". Once: `sudo chown "$USER": data && sudo mkdir -p data/backups data/voice/cache && sudo chown "$USER": data/backups && sudo chown -R 1000:1000 data/voice/cache`.
 
 ## Starting at boot instead

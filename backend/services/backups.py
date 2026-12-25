@@ -19,7 +19,7 @@ import re
 import subprocess
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, List, Optional
 from zoneinfo import ZoneInfo
 
@@ -88,7 +88,7 @@ def list_backups() -> List[Dict]:
         out.append({
             "name": n,
             "size": st.st_size,
-            "created": local_now(st.st_mtime).isoformat(timespec="seconds"),
+            "created": datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat(timespec="seconds"),
             "nightly": n.endswith("-nightly.tar"),
             "secrets": n.endswith("-secrets.tar"),
             "downloadable": downloadable(n),

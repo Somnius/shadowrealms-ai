@@ -12,8 +12,10 @@ Requires Docker with the Compose v2 plugin (`docker compose`, not the old `docke
 cp env.template .env
 python3 scripts/generate_secret_key.py   # paste the keys into FLASK_SECRET_KEY and JWT_SECRET_KEY
 nano .env                                 # also set POSTGRES_USER and POSTGRES_PASSWORD
-./docker-up.sh                            # docker compose up -d (extra args pass through, e.g. --build)
+cp backend/invites.template.json backend/invites.json
+nano backend/invites.json                 # your own random codes; registration needs one
 ./scripts/build-frontend.sh               # builds frontend/ into frontend/build/
+./docker-up.sh                            # docker compose up -d (extra args pass through, e.g. --build)
 ```
 
 Then open **http://localhost/**.

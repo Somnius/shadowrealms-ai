@@ -45,7 +45,7 @@ Restore:
 1. checks the sums, that the backup's PostgreSQL major version matches the server, and that it can write where the files go;
 2. makes a `pre-restore` backup of what's there now, so a restore can be undone;
 3. stops the site;
-4. replaces the database (in one transaction: if it fails, the old one stays), ChromaDB, the voice clips and the invite codes;
+4. replaces the database (in one transaction: if it fails, the old one stays), ChromaDB and the invite codes, and puts the voice clips and chronicle archives back (files newer than the backup stay on disk);
 5. starts the site again.
 
 The site can be running or stopped; if PostgreSQL is down, restore starts it. The database is replaced whole, so a backup from before an upgrade also works: tables the newer version added are dropped, and the backend adds them again, empty, when it starts.

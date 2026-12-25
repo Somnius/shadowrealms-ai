@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Docker: the first start with autostart off (`SR_RESTART=no`) got stuck, because the backend started before PostgreSQL had finished creating the database and nothing started it again. It waits for the database now.
+- Docker: `./site.sh stop` no longer waits 10 seconds for the monitor.
+- Docker: a restore also removes the old ChromaDB folder when it belongs to root.
+- A restore with a ChromaDB copy that can't be unpacked says so and leaves nothing behind.
+- Docs: the Docker steps build the frontend before the first start and mention the invite codes, and the Docker update steps cover every image and the version number.
+
+### Tested
+
+- 0.35.0 on Docker: a fresh install, and an upgrade of a real 0.33.0 site (every table came through unchanged). Known limit there: a voice message can't be transcribed while the chat model fills the graphics card, because the Docker image has Whisper but not tinyasr (docs/VOICE.md).
+
 ## [0.35.0] - 2026-12-24
 
 ### Added

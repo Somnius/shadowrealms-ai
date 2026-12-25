@@ -42,7 +42,7 @@ Fallbacks: cloud → the role's local model → the other local model (Ollama la
 |---|---|
 | Language | Python 3.12 (`python:3.12-slim` image) |
 | Web framework | Flask 3.1, Flask-CORS 6, Flask-JWT-Extended 4.7, Flask-Limiter 4 |
-| App server | gunicorn 26 (2 workers × 48 threads, gthread) |
+| App server | gunicorn (2 workers × 48 threads, gthread) |
 | Database | PostgreSQL 16 (`postgres:16-alpine`), psycopg2 |
 | Cache, rate limits, lockouts | Redis 7 (`redis:7-alpine`), redis-py 7 |
 | Vector store | ChromaDB 1.5.9 |

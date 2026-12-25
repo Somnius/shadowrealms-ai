@@ -113,12 +113,17 @@ services:
       - SMTP_USE_SSL=${SMTP_USE_SSL:-false}
       - APP_PUBLIC_NAME=${APP_PUBLIC_NAME:-ShadowRealms AI}
       - MAIL_ADMIN_ALERT_EMAIL=${MAIL_ADMIN_ALERT_EMAIL:-}
+    # The first start creates the database, which takes a while: with SR_RESTART=no nothing would
+    # start the backend again if it came up before PostgreSQL and exited.
     depends_on:
-      - chromadb
-      - postgresql
-      - monitoring
+      chromadb:
+        condition: service_started
+      postgresql:
+        condition: service_healthy
+      monitoring:
+        condition: service_started
     network_mode: "host"
-    restart: ${SR_RESTART:-unless-stopped}  # SR_RESTART=no: start only with scripts/sr.sh
+    restart: ${SR_RESTART:-unless-stopped}  # SR_RESTART=no: start only with ./site.sh
 
   # Speech (docs/VOICE.md): TTS + transcription jobs for the backend. Host network like the
   # backend, but it binds 127.0.0.1 only and every call needs SPEECH_SECRET.
@@ -146,7 +151,7 @@ services:
       - ./data/voice/models:/models:ro
       - ./data/voice/cache:/cache
     network_mode: "host"
-    restart: ${SR_RESTART:-unless-stopped}  # SR_RESTART=no: start only with scripts/sr.sh
+    restart: ${SR_RESTART:-unless-stopped}  # SR_RESTART=no: start only with ./site.sh
 
   postgresql:
     image: postgres:16-alpine
@@ -164,12 +169,14 @@ services:
       - ./backend/init_postgresql_schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
     networks:
       - shadowrealms-network
-    restart: ${SR_RESTART:-unless-stopped}  # SR_RESTART=no: start only with scripts/sr.sh
+    restart: ${SR_RESTART:-unless-stopped}  # SR_RESTART=no: start only with ./site.sh
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
-      interval: 10s
+      # over TCP: the temporary server of the first-time setup only listens on the unix socket
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
       timeout: 5s
       retries: 5
+      start_period: 120s
 
   chromadb:
     image: chromadb/chroma:1.5.9  # keep in step with chromadb in backend/requirements.txt
@@ -179,12 +186,13 @@ services:
       - ./data/vector_db:/data
     networks:
       - shadowrealms-network
-    restart: ${SR_RESTART:-unless-stopped}  # SR_RESTART=no: start only with scripts/sr.sh
+    restart: ${SR_RESTART:-unless-stopped}  # SR_RESTART=no: start only with ./site.sh
 
   monitoring:
     build:
       context: ./monitoring
       dockerfile: Dockerfile
+    init: true  # passes the stop signal on; as PID 1 Python ignores it and Docker waits 10 s to kill it
     ports:
       - "127.0.0.1:8001:8000"
     volumes:
@@ -202,7 +210,7 @@ services:
               capabilities: [gpu]
     networks:
       - shadowrealms-network
-    restart: ${SR_RESTART:-unless-stopped}  # SR_RESTART=no: start only with scripts/sr.sh
+    restart: ${SR_RESTART:-unless-stopped}  # SR_RESTART=no: start only with ./site.sh
 
   # Live-reload dev server. Not started by default: production is the static build in
   # frontend/build (./scripts/build-frontend.sh) served by nginx. Use `--profile dev`.
@@ -222,7 +230,7 @@ services:
       - backend
     networks:
       - shadowrealms-network
-    restart: ${SR_RESTART:-unless-stopped}  # SR_RESTART=no: start only with scripts/sr.sh
+    restart: ${SR_RESTART:-unless-stopped}  # SR_RESTART=no: start only with ./site.sh
 
   redis:
     image: redis:7-alpine
@@ -232,7 +240,7 @@ services:
       - redis_data:/data
     networks:
       - shadowrealms-network
-    restart: ${SR_RESTART:-unless-stopped}  # SR_RESTART=no: start only with scripts/sr.sh
+    restart: ${SR_RESTART:-unless-stopped}  # SR_RESTART=no: start only with ./site.sh
 
   nginx:
     image: nginx:alpine
@@ -246,7 +254,7 @@ services:
     depends_on:
       - backend
     network_mode: "host"
-    restart: ${SR_RESTART:-unless-stopped}  # SR_RESTART=no: start only with scripts/sr.sh
+    restart: ${SR_RESTART:-unless-stopped}  # SR_RESTART=no: start only with ./site.sh
 
 volumes:
   redis_data:

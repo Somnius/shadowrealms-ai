@@ -162,8 +162,8 @@ lms load text-embedding-bge-m3 -y
    **Docker:**
 
 ```bash
-./site.sh start
 ./scripts/build-frontend.sh
+./site.sh start
 ```
 
    **Native:**
@@ -214,7 +214,7 @@ For development, `docker compose --profile dev up -d frontend` starts the live-r
 | Voice | [Piper](https://pypi.org/project/piper-tts/) and [Pocket TTS](https://huggingface.co/myned-ai/pocket-tts-greek) for speech, [tinyasr](https://github.com/dkaraush/tinyasr) (CPU) and [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (GPU) for transcription, Laya-words on ONNX Runtime for the transcript check, FastAPI, Opus recordings |
 | AI models | Strata Qwen4-35B-A3B for English and Llama-Krikri 8B for Greek, on [llama-swap](https://github.com/mostlygeek/llama-swap) behind [opencode-local-gate](https://github.com/Somnius/opencode-local-gate) or in [LM Studio](https://lmstudio.ai); bge-m3 embeddings; **Laya**, our own fine-tuned mmBERT chat classifier on ONNX Runtime (CPU); optional Anthropic / OpenAI / Typesafe Jev with an admin-set key |
 | Memory and rules search | RAG on ChromaDB 1.5.9 with bge-m3 |
-| Backend | Python 3.12, Flask 3.1 on gunicorn 26, PostgreSQL 16, Redis 7, server-sent events |
+| Backend | Python 3.12, Flask 3.1 on gunicorn, PostgreSQL 16, Redis 7, server-sent events |
 | Frontend | React 18, Vite 8, react-router 7, motion, i18next (English and Greek), DOMPurify, d3, own SVG design system |
 | Infrastructure | Two installs from the same tree: native (uv-built Python 3.12 venvs, portable PostgreSQL 16 and Redis 7, Caddy, static ffmpeg, all under one folder, no root) or Docker Compose (nginx, NVIDIA container runtime for the voice). `site.sh` drives either |
 | Quality and security | GitHub Actions (pytest, Jest, ESLint, schema checks), CodeQL, Dependabot, branch protection |
