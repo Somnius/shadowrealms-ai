@@ -22,7 +22,7 @@ On startup `create_app()` runs `init_db()` and `migrate_db()` (`database.py`), w
 | `config.py` | Configuration from environment variables |
 | `database.py` | Connection helpers, `init_db()`, `migrate_db()` |
 | `init_postgresql_schema.sql` | Full schema for a fresh database |
-| `routes/` | API blueprints: `auth`, `users`, `campaigns`, `characters`, `locations`, `messages`, `dice`, `events` (live updates over Server-Sent Events), `ai`, `rule_books`, `admin` |
+| `routes/` | API blueprints: `auth`, `users`, `campaigns`, `characters`, `locations`, `messages`, `dice`, `events` (live updates over Server-Sent Events), `ai`, `rules`, `rule_books`, `chronicle`, `downtime`, `spend_requests`, `voice`, `laya_eval`, `admin` |
 | `services/` | Logic used by the routes, see below |
 | `tests/unit/` | pytest unit tests (no database, Redis or AI needed); run in CI |
 | `reembed_rag.py` | Re-embed every ChromaDB collection with `EMBEDDING_MODEL` |
@@ -38,6 +38,8 @@ Main areas in `services/`:
 - **Play:** `live_events.py`, `playing_character.py`, `play_suspension.py`, `location_access.py`, `chat_cleanup.py`, `mail_service.py`.
 
 ## Tests
+
+Without Docker: the commands in [AGENTS.md](../AGENTS.md#commands). With Docker:
 
 ```bash
 docker compose exec backend python -m pytest -q tests/unit

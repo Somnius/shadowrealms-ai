@@ -18,7 +18,7 @@ Be respectful and constructive, assume good intent, and keep discussion about th
 
 ## Development setup
 
-Everything runs in Docker (Compose v2, `docker compose`); Python and Node are installed inside the images.
+There are two ways to run the app: without Docker ([NATIVE.md](NATIVE.md)) or with it (below; Compose v2, Python and Node are installed inside the images). The tests need neither, see [Tests and CI](#tests-and-ci). How the parts fit together is in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ```bash
 git clone https://github.com/<you>/shadowrealms-ai.git
@@ -62,7 +62,9 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on pull requests and on pushes 
 
 CodeQL (`.github/workflows/codeql.yml`) scans Python and JavaScript, and Dependabot opens monthly update PRs for pip, npm, Docker and GitHub Actions.
 
-Run the same checks locally:
+Run the same checks locally without Docker with the commands in [AGENTS.md](../AGENTS.md#commands). They include the speech tests, which CI doesn't run.
+
+Or with Docker:
 
 ```bash
 # Backend unit tests, inside the running backend container

@@ -4,8 +4,9 @@
 
 | Suite | Location | Runs in CI | How to run locally |
 |-------|----------|-----------|--------------------|
-| Backend unit tests (291 at v0.9.0) | `backend/tests/unit/` | yes | `docker compose exec backend python -m pytest -q tests/unit` |
-| Frontend tests (Jest, 385 at v0.9.0) | `frontend/src/**/*.test.js(x)`, `__tests__/` folders | yes | `./scripts/run-frontend-tests.sh` |
+| Backend unit tests | `backend/tests/unit/` | yes | `docker compose exec backend python -m pytest -q tests/unit` |
+| Frontend tests (Jest) | `frontend/src/**/*.test.js(x)`, `__tests__/` folders | yes | `./scripts/run-frontend-tests.sh` |
+| Speech service tests | `speech/tests/` | no | see [AGENTS.md](../AGENTS.md#commands), which also has the commands for the suites above without Docker |
 | PostgreSQL schema check | `.github/workflows/ci.yml` (job `schema`) | yes | see the workflow |
 | Legacy integration scripts | this folder (`tests/`) | no | see below |
 

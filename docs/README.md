@@ -1,6 +1,6 @@
 # ShadowRealms AI Documentation
 
-Index of the documentation in this folder (current release: v0.21.1). The [project wiki](https://github.com/Somnius/shadowrealms-ai/wiki) has step-by-step pages for installation, configuration, AI models, rules editions, books, architecture and troubleshooting.
+Index of the documentation in this folder. The current release is the newest entry in [CHANGELOG.md](CHANGELOG.md). The [project wiki](https://github.com/Somnius/shadowrealms-ai/wiki) has step-by-step pages for installation, configuration, AI models, rules editions, books, architecture and troubleshooting.
 
 ## Getting started
 
@@ -20,7 +20,7 @@ Index of the documentation in this folder (current release: v0.21.1). The [proje
 - [TECH_STACK.md](TECH_STACK.md): AI models, technologies, versions and the tools the project was built with
 - [FEATURES.md](FEATURES.md): feature notes (what's new per release, admin tools, profile, dice theatre, chat actions, theme, invite codes)
 - [VOICE.md](VOICE.md): voice in the chat (0.16–0.22, 0.34): listening with phone or server voices, read along, voice messages and transcription (tinyasr on the CPU, Whisper as fallback), the transcript check, the language override, and the speech service; plan and progress in [ROADMAP_VOICE.md](ROADMAP_VOICE.md)
-- [ROADMAP_CHRONICLE.md](ROADMAP_CHRONICLE.md): next, "The chronicle so far" (a written account of a whole chronicle, export to Markdown/PDF)
+- [CHRONICLE.md](CHRONICLE.md): "The chronicle so far": the chat written up as a story, exports, recaps, the Storyteller's memory
 
 ## AI
 
@@ -40,6 +40,9 @@ Index of the documentation in this folder (current release: v0.21.1). The [proje
 
 ## Development
 
+- [ARCHITECTURE.md](ARCHITECTURE.md): the processes, a chat message from start to finish, where data lives, where to change what
+- [../AGENTS.md](../AGENTS.md): the short working guide for coding agents: commands, rules, traps
+- [../SPEC.md](../SPEC.md): what the system must do
 - [CONTRIBUTING.md](CONTRIBUTING.md): setup, project rules (EN+EL, schema), CI, commits and pull requests
 - [../backend/README.md](../backend/README.md) and [../frontend/README.md](../frontend/README.md): code layout, routes, how to run
 - [../frontend/src/design/README.md](../frontend/src/design/README.md): the design system (tokens, glyphs, components, motion)
@@ -50,6 +53,8 @@ Index of the documentation in this folder (current release: v0.21.1). The [proje
 ## Project history and plans
 
 - [CHANGELOG.md](CHANGELOG.md): every release
+- [ROADMAP_NEXT.md](ROADMAP_NEXT.md): what comes next, and the plans of 0.29 to 0.31
+- [ROADMAP_CHRONICLE.md](ROADMAP_CHRONICLE.md): how "The chronicle so far" was planned and built
 - [ROADMAP_v0.10.md](ROADMAP_v0.10.md): the plan from v0.9.2 to v0.10, decisions and progress log
 - [ROADMAP_v0.9.md](ROADMAP_v0.9.md): the v0.9 plan and its decisions
 - [../SHADOWREALMS_AI_COMPLETE.md](../SHADOWREALMS_AI_COMPLETE.md): the long-form project history, release by release

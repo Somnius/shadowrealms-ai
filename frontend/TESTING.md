@@ -1,10 +1,12 @@
 # Frontend Testing
 
-The frontend tests use Jest and React Testing Library. There are 474 tests in 43 files, and all of them run in CI.
+The frontend tests use Jest and React Testing Library. All of them run in CI.
 
 ## Running the tests
 
-From the repository root, in a one-off container of the dev frontend service (the same command CI runs):
+Without Docker, in `frontend/` after `npm ci`: `npx jest --ci`, or `npx jest --ci src/features/chat` for some of them.
+
+With Docker, from the repository root, in a one-off container of the dev frontend service:
 
 ```bash
 ./scripts/run-frontend-tests.sh                   # whole suite
