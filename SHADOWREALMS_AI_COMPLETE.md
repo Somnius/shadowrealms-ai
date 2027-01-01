@@ -1743,7 +1743,7 @@ This release completes the PostgreSQL migration by fixing all SQLite-specific co
 ### 🌐 Network & Infrastructure Fixes
 
 #### Remote Network Access Configuration
-- **Problem**: Application not accessible from remote devices on LAN (10.0.0.x)
+- **Problem**: Application not accessible from remote devices on LAN
 - **Solution**: Configured hybrid Docker networking
   - Backend & Nginx: `network_mode: "host"` for LM Studio/Ollama access
   - PostgreSQL, ChromaDB, Redis, Frontend: Bridge network
@@ -1806,7 +1806,7 @@ This release completes the PostgreSQL migration by fixing all SQLite-specific co
 - Host network mode for backend/nginx (LM Studio/Ollama access)
 - Bridge network for containerized services
 - Firewall configuration on host for HTTP access
-- Remote access working via 10.0.0.x addresses
+- Remote access working via local network addresses
 
 ### ✅ Testing Verified
 
@@ -1814,7 +1814,7 @@ All functionality tested and confirmed working:
 - ✅ Admin panel displays all users correctly
 - ✅ Location batch creation from AI suggestions works
 - ✅ OOC chat with AI responds without errors
-- ✅ Remote access from 10.0.0.7 → 10.0.0.3 working
+- ✅ Remote access from another machine on the network working
 - ✅ Campaign creation and management functional
 - ✅ PostgreSQL database queries executing correctly
 - ✅ AI location suggestions generating properly

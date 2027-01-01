@@ -816,7 +816,7 @@ Full plan and progress: `docs/ROADMAP_v0.9.md`.
   - Backend & Nginx: Using `network_mode: "host"` for LM Studio/Ollama access
   - PostgreSQL, ChromaDB, Redis, Frontend: On bridge network
   - Environment variables: `CHROMADB_HOST=localhost`, `REDIS_HOST=localhost`, `DATABASE_HOST=localhost`
-  - **Result**: Application accessible from remote devices on local network (10.0.0.x)
+  - **Result**: Application accessible from remote devices on local network
 
 #### AI Model Configuration 🤖
 - **LM Studio Model Name** - Fixed hardcoded model name in smart router
@@ -851,7 +851,7 @@ Full plan and progress: `docs/ROADMAP_v0.9.md`.
 - Admin panel displays all users correctly
 - Location batch creation from AI suggestions works
 - OOC chat with AI responds without errors
-- Remote access from 10.0.0.7 → 10.0.0.3 working
+- Remote access from another machine on the network working
 - Campaign creation and management functional
 - PostgreSQL database queries executing correctly
 
@@ -3330,7 +3330,7 @@ books/
 - **Import Path Issues** - Resolved all remaining import path problems in Docker environment
 
 ### Technical Details
-- **LLM Service URLs**: `http://10.0.0.1:1234` (LM Studio), `http://10.0.0.1:11434` (Ollama)
+- **LLM Service URLs**: `http://<host>:1234` (LM Studio), `http://<host>:11434` (Ollama)
 - **Provider Support**: LM Studio with MythoMax-L2-13B model, Ollama with command-r:35b
 - **Network Configuration**: Docker containers configured to access host services
 - **Environment Variables**: Complete LLM service configuration via docker-compose.yml
