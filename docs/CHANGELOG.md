@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Docker: `nginx/nginx.conf` trusts a reverse proxy on the same machine (`127.0.0.1`) by default, no longer one fixed network address. If your proxy runs on another machine, put its address in `set_real_ip_from` and the `$sr_forwarded_proto` map.
+
 ## [0.36.0] - 2027-01-01
 
 ### Added

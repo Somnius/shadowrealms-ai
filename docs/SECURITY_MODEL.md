@@ -12,22 +12,23 @@ proxy), and gunicorn's settings reference.
 ## Request path and proxy trust
 
 ```
-browser --https--> DietPi nginx (10.0.0.10, TLS, HSTS)  --http--> nginx on this host (:80)
+browser --https--> reverse proxy (TLS, HSTS)  --http--> nginx on this host (:80)
         --http--> gunicorn 127.0.0.1:5000 (backend)
 ```
 
-- The DietPi proxy appends the client address to `X-Forwarded-For`. A client can put anything in
-  front of that, so only the **rightmost** entry the DietPi added is trustworthy.
-- The local nginx (`nginx/nginx.conf`) uses the realip module: `set_real_ip_from 10.0.0.10`,
+- The reverse proxy appends the client address to `X-Forwarded-For`. A client can put anything in
+  front of that, so only the **rightmost** entry the proxy added is trustworthy.
+- The local nginx (`nginx/nginx.conf`) uses the realip module: `set_real_ip_from 127.0.0.1`,
   `real_ip_header X-Forwarded-For`, `real_ip_recursive on`. For public traffic `$remote_addr`
   becomes the real client; LAN clients that connect directly keep their own address.
   nginx then **overwrites** `X-Forwarded-For` with that one address (no appending) and sets
-  `X-Forwarded-Proto` to `https` when the DietPi says so.
+  `X-Forwarded-Proto` to `https` when the proxy says so.
 - The backend trusts exactly **one** hop (`TRUSTED_PROXY_HOPS=1`, werkzeug `ProxyFix(x_for=1,
   x_proto=1)`), so `request.remote_addr` is the real client for rate limits, lockouts and the
   audit log.
 - gunicorn binds to **127.0.0.1** only. Anything that could reach the backend port directly could
-  send its own `X-Forwarded-For`. If the DietPi's address changes, update `set_real_ip_from`.
+  send its own `X-Forwarded-For`. If the reverse proxy runs on another
+  machine, put its address in `set_real_ip_from` and in the `$sr_forwarded_proto` map.
 
 ## Passwords
 
@@ -162,7 +163,7 @@ A breach returns `429 {"error": "...", "code": "RATE_LIMITED", "retry_after": <s
   `Cross-Origin-Resource-Policy: same-origin`. `/api/*` and `/health`: `Cache-Control: no-store`
   (unless a route sets its own, like the SSE stream), and JSON responses get
   `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`. `/api/auth/*` always
-  gets `no-store` + `Pragma: no-cache`. HSTS and the page-level headers come from the DietPi proxy.
+  gets `no-store` + `Pragma: no-cache`. HSTS and the page-level headers come from the reverse proxy.
 - CORS: none by default (the browser talks to the same origin through nginx). `CORS_ORIGINS`
   (comma-separated) enables it for those origins only, without credentials. `*` is ignored.
 - Errors: a catch-all handler logs the traceback and answers `500 {"error": "Internal server

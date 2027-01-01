@@ -29,5 +29,5 @@ The backend runs under gunicorn by default, listening on `127.0.0.1` only, with 
 - Generate your own secrets in `.env` (see `env.template` and [docs/POSTGRESQL_ENV_SETUP.md](docs/POSTGRESQL_ENV_SETUP.md)), never reuse the examples.
 - Keep `.env` and `backend/invites.json` out of git (both are gitignored).
 - Only expose nginx. PostgreSQL, Redis, ChromaDB, the monitoring service and the backend listen on `127.0.0.1`; keep it that way.
-- Don't expose the stack to the internet without HTTPS in front of it (a reverse proxy that terminates TLS). If that proxy is on another host, put its address in `set_real_ip_from` and the `$sr_forwarded_proto` map in `nginx/nginx.conf` (they ship with the author's proxy address).
+- Don't expose the stack to the internet without HTTPS in front of it (a reverse proxy that terminates TLS). If that proxy is on another host, put its address in `set_real_ip_from` and the `$sr_forwarded_proto` map in `nginx/nginx.conf` (they ship with `127.0.0.1`, a proxy on the same machine).
 - Don't switch to the Flask dev server (`APP_SERVER=flask`) on anything reachable from outside.
