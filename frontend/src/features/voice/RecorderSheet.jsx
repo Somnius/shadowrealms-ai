@@ -23,6 +23,9 @@ export function sttErrorText(code) {
   if (code === 'too_large' || code === 'too_long') return t('voice:rec.tooLong', 'The recording is too long for the server.');
   if (code === 'clips_disk_full') return t('voice:rec.diskFull', 'The server has no room for more recordings. Tell the site admin.');
   if (code === 'speech_unavailable') return t('voice:rec.down', 'The speech service is not running. Type what you said, or use phone dictation.');
+  if (code === 'stt_missing' || code === 'whisper_missing' || code === 'tinyasr_missing') {
+    return t('voice:rec.notInstalled', 'This server can’t write down recordings right now. Type what you said, or use phone dictation.');
+  }
   return t('voice:rec.failed', 'Transcription failed. Type what you said, or record again.');
 }
 
@@ -85,6 +88,7 @@ export default function RecorderSheet({
   });
   const setSpoken = (v) => {
     setSpokenState(v);
+    setHeardNote('');
     try {
       window.localStorage.setItem('sr.voice.spokenLang', v);
     } catch {
@@ -102,6 +106,7 @@ export default function RecorderSheet({
   const sendLang = writeLang === 'en' || writeLang === 'el' ? writeLang : null;
   const crossing = !!sendLang && sendLang !== spoken;
   const [note, setNote] = useState('');
+  const [heardNote, setHeardNote] = useState('');
   const [changes, setChanges] = useState([]); // phase 6: [{ fixed, raw, reverted }]
   const [busy, setBusy] = useState('');
   const [clipId, setClipId] = useState(null);
@@ -308,6 +313,7 @@ export default function RecorderSheet({
       return;
     }
     setNote('');
+    setHeardNote('');
     setBusy(t('voice:rec.uploading', 'Sending the recording…'));
     const up = await uploadClip({ blob: blob.current, campaignId, locationId, lang: spoken });
     if (!up.ok || !up.data.clip_id) {
@@ -331,8 +337,17 @@ export default function RecorderSheet({
     setBusy('');
     if (job.state === 'done') {
       setText(stripFillers(job.text));
-      if (crossing && job.translated && job.translated.text) setTranslated({ text: job.translated.text, from: stripFillers(job.text) });
-      else if (crossing && job.translate_failed) setTrNote(t('voice:rec.translateFailed', 'Could not translate it now. Send it as you said it, or try again.'));
+      // the server was sure the other language was spoken: this line is in that one (the saved button stays)
+      const said = job.lang_switched && (job.lang === 'el' || job.lang === 'en') ? job.lang : spoken;
+      const crosses = !!sendLang && sendLang !== said;
+      if (said !== spoken) {
+        setSpokenState(said);
+        setHeardNote(said === 'el'
+          ? t('voice:rec.heardEl', 'You spoke Greek, so it was written down in Greek.')
+          : t('voice:rec.heardEn', 'You spoke English, so it was written down in English.'));
+      }
+      if (crosses && job.translated && job.translated.text) setTranslated({ text: job.translated.text, from: stripFillers(job.text) });
+      else if (crosses && job.translate_failed) setTrNote(t('voice:rec.translateFailed', 'Could not translate it now. Send it as you said it, or try again.'));
       setChanges(checkedChanges(job.checked).map((c) => ({ ...c, reverted: false })));
       if (!String(job.text || '').trim()) setNote(t('voice:rec.empty', 'No words were heard. Type what you said, or record again.'));
     } else setNote(sttErrorText(job.error || 'timeout'));
@@ -514,6 +529,7 @@ export default function RecorderSheet({
             </Button>
           ) : null}
           {trNote ? <p className="sr-rec__note" role="alert">{trNote}</p> : null}
+          {heardNote ? <p className="sr-rec__note" role="status" data-testid="heard-other">{heardNote}</p> : null}
           {note ? <p className="sr-rec__note" role="alert">{note}</p> : null}
           {busy ? <p className="sr-rec__note" role="status">{busy}</p> : null}
           {canPhoneDictate && !dictation.current && source !== 'phone-voice' && note ? (

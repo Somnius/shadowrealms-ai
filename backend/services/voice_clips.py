@@ -76,6 +76,12 @@ def note_transcript(cursor, clip_id, text, duration_s):
     )
 
 
+def note_lang(cursor, clip_id, lang):
+    """The language really spoken, when the player had picked the other one."""
+    ensure_voice_clips_table(cursor)
+    cursor.execute("UPDATE voice_clips SET lang = %s WHERE clip_id = %s", (lang, clip_id))
+
+
 def note_checked(cursor, clip_id, segments):
     """Phase 6: the checked transcript (JSON segments), or "[]" when the check changed nothing."""
     ensure_voice_clips_table(cursor)

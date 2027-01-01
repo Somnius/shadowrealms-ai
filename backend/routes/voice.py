@@ -644,6 +644,14 @@ def stt_job_status(job_id):
         out["clip_id"] = clip["clip_id"]
         if job.get("status") == "done":
             text = (job.get("text") or "").strip()
+            # the detector was sure the other language was spoken: the clip is in that one
+            heard = job.get("lang") if job.get("lang") in ("el", "en") else None
+            if heard and job.get("picked") in ("el", "en") and heard != job["picked"]:
+                out["lang"], out["lang_switched"] = heard, True
+                if clip.get("lang") != heard:
+                    voice_clips.note_lang(cursor, clip["clip_id"], heard)
+                    conn.commit()
+                    clip = dict(clip, lang=heard)
             if clip.get("transcript_raw") is None:
                 voice_clips.note_transcript(cursor, clip["clip_id"], text, job.get("duration"))
                 conn.commit()
@@ -876,7 +884,7 @@ def stt_settings():
     stt = (speech.get("stt") or {}) if status == 200 else {}
     return jsonify(dict(_stt_config(), engines=list(stt_engine.ENGINES),
                         speech_up=status == 200, tinyasr=stt.get("tinyasr"), counts=stt.get("counts"),
-                        whisper_loaded=stt.get("loaded"), vram_free_mb=stt.get("vram_free_mb"),
+                        whisper_installed=stt.get("whisper_installed"), whisper_loaded=stt.get("loaded"), vram_free_mb=stt.get("vram_free_mb"),
                         vram_needed_mb=stt.get("vram_needed_mb"))), 200
 
 

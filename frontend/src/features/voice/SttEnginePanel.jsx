@@ -43,6 +43,7 @@ export default function SttEnginePanel() {
   const ta = (s && s.tinyasr) || null;
   const langs = (ta && ta.langs) || [];
   const counts = (s && s.counts) || null;
+  const noWhisper = !!s && s.speech_up && s.whisper_installed === false;
   const noTiny = s && s.speech_up && form && form.engine !== 'whisper' && !(ta && ta.binary && langs.length);
   return (
     <Panel title={t('voice:sttEngine.adminTitle', 'Speech recognition')} className="sr-admin__panel" data-testid="stt-engine-admin">
@@ -56,7 +57,7 @@ export default function SttEnginePanel() {
             options={[
               { value: 'auto', label: t('voice:sttEngine.auto', 'Auto: tinyasr first, Whisper as fallback') },
               { value: 'tinyasr', label: t('voice:sttEngine.tinyasr', 'tinyasr only (CPU)') },
-              { value: 'whisper', label: t('voice:sttEngine.whisper', 'Whisper only (GPU)') },
+              { value: 'whisper', label: t('voice:sttEngine.whisper', 'Whisper only (GPU)'), disabled: noWhisper && form.engine !== 'whisper' },
             ]}
           />
           {form.engine !== 'whisper' ? (
@@ -81,7 +82,7 @@ export default function SttEnginePanel() {
               />
             </>
           ) : null}
-          {form.engine === 'auto' ? (
+          {form.engine === 'auto' && !noWhisper ? (
             <Checkbox
               label={t('voice:sttEngine.retryEmpty', 'Ask Whisper again when tinyasr hears nothing')}
               checked={!!form.retry_empty}
@@ -91,18 +92,23 @@ export default function SttEnginePanel() {
           <div className="sr-admin__kv">
             <div><strong>{t('voice:sttEngine.tinyBinary', 'tinyasr program installed:')}</strong> {s.speech_up ? yesNo(ta && ta.binary) : '—'}</div>
             <div><strong>{t('voice:sttEngine.tinyModels', 'tinyasr languages:')}</strong> {s.speech_up ? (langs.length ? langs.join(', ') : t('voice:sttEngine.none', 'none')) : '—'}</div>
+            <div><strong>{t('voice:sttEngine.detector', 'Language detector installed:')}</strong> {s.speech_up ? yesNo(ta && ta.detector) : '—'}</div>
+            <div><strong>{t('voice:sttEngine.whisperInstalled', 'Whisper installed (optional):')}</strong> {s.speech_up ? yesNo(s.whisper_installed) : '—'}</div>
             <div><strong>{t('voice:sttEngine.whisperLoaded', 'Whisper loaded on the GPU:')}</strong> {s.speech_up ? yesNo(s.whisper_loaded) : '—'}</div>
             <div><strong>{t('voice:sttEngine.vram', 'GPU memory free / Whisper needs:')}</strong> {s.vram_free_mb == null ? '—' : `${s.vram_free_mb} / ${s.vram_needed_mb} MB`}</div>
             {counts ? (
               <div data-testid="stt-counts"><strong>{t('voice:sttEngine.counts', 'Since the speech service started:')}</strong>{' '}
-                {t('voice:sttEngine.countsLine', 'tinyasr {{tinyasr}}, Whisper {{whisper}}, fallbacks {{fallback}}, failed {{failed}}', counts)}
+                {t('voice:sttEngine.countsLine', 'tinyasr {{tinyasr}}, Whisper {{whisper}}, fallbacks {{fallback}}, failed {{failed}}, language corrected {{switched}}', { switched: 0, ...counts })}
               </div>
             ) : null}
           </div>
           {!s.speech_up ? <p className="sr-admin__warn">{t('voice:sttEngine.noSpeech', 'The speech service is not reachable, so its state cannot be shown.')}</p> : null}
-          {noTiny && form.engine === 'auto' ? <p className="sr-admin__warn">{t('voice:sttEngine.noTiny', 'tinyasr is not installed in the speech service: recordings use Whisper.')}</p> : null}
+          {noWhisper && form.engine !== 'whisper' ? <p className="sr-muted sr-small">{t('voice:sttEngine.addWhisper', 'To add Whisper (NVIDIA GPU, about 3 GB), run native/build.sh --whisper on the server and restart; on Docker, use docker-compose.whisper.yml. See docs/VOICE.md.')}</p> : null}
+          {noWhisper && form.engine === 'whisper' ? <p className="sr-admin__warn">{t('voice:sttEngine.noWhisperOnly', 'Whisper is not installed in the speech service: with “Whisper only” every recording will fail. Pick Auto.')}</p> : null}
+          {noTiny && !noWhisper && form.engine === 'auto' ? <p className="sr-admin__warn">{t('voice:sttEngine.noTiny', 'tinyasr is not installed in the speech service: recordings use Whisper.')}</p> : null}
+          {noTiny && noWhisper && form.engine === 'auto' ? <p className="sr-admin__warn">{t('voice:sttEngine.noEngine', 'Neither tinyasr nor Whisper is installed in the speech service: every recording will fail.')}</p> : null}
           {noTiny && form.engine === 'tinyasr' ? <p className="sr-admin__warn">{t('voice:sttEngine.noTinyOnly', 'tinyasr is not installed in the speech service: with “tinyasr only” every recording will fail. Pick Auto or Whisper.')}</p> : null}
-          <p className="sr-muted sr-small">{t('voice:sttEngine.explainAuto', 'tinyasr runs on the CPU, so it works while the chat model fills the GPU; Whisper needs about 2 GB of free GPU memory and is used when tinyasr is missing, fails or hears nothing.')}</p>
+          <p className="sr-muted sr-small">{t('voice:sttEngine.explainAuto', 'tinyasr runs on the CPU, so it works while the chat model fills the GPU. In our tests it beat Whisper in Greek, and Whisper was better in English, most of all with noise. Whisper needs about 2 GB of free GPU memory; Auto uses it only when tinyasr is missing, fails or hears nothing.')}</p>
           <p className="sr-muted sr-small">{t('voice:sttEngine.explainFlag', 'tinyasr gives no confidence per word, so Laya checks its words without one; a higher threshold sends fewer of them to Krikri for a fix.')}</p>
           <div className="sr-form__actions">
             <Button type="submit" variant="primary" loading={busy}>{t('common:save', 'Save')}</Button>

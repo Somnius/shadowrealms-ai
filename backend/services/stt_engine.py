@@ -2,8 +2,9 @@
 Speech recognition engine (docs/VOICE.md, Admin -> AI system -> Speech recognition).
 
 The speech service has two engines: tinyasr (CPU, small, works while the GPU is full of a chat
-model) and Whisper (GPU, needs ~2 GB of free VRAM). The site admin picks:
-  auto     tinyasr first; Whisper when tinyasr is missing, fails, or hears nothing (retry_empty)
+model) and Whisper (GPU, needs ~2 GB of free VRAM; an optional extra). The site admin picks:
+  auto     tinyasr first; Whisper, if installed, when tinyasr is missing, fails, or hears nothing
+           (retry_empty)
   tinyasr  tinyasr only
   whisper  Whisper only (the behaviour before 0.34)
 The settings live in app_settings and travel with every /stt request, so a change applies to the

@@ -85,6 +85,17 @@ def test_transcript_owner_only_and_stored(api, speech):  # noqa: F811
     assert tuple(raw) == ("I open the door", 4200)
 
 
+def test_the_language_really_spoken_replaces_the_picked_one(api, speech):  # noqa: F811
+    post_clip(api, 3, lang="en")
+    speech["job"].update(text="Καλησπέρα", lang="el", picked="en")
+    for _ in range(2):  # a second poll says the same
+        r = api("GET", f"/api/voice/stt/jobs/{'j' * 20}", 3).get_json()
+        assert (r["lang"], r["lang_switched"]) == ("el", True)
+    assert api.raw.execute("SELECT lang FROM voice_clips").fetchone()[0] == "el"
+    speech["job"].update(lang="xx")  # nonsense from the service changes nothing
+    assert "lang" not in api("GET", f"/api/voice/stt/jobs/{'j' * 20}", 3).get_json()
+
+
 def test_replay_visibility(api, speech):  # noqa: F811
     post_clip(api, 3)
     assert api("GET", f"/api/voice/clips/{CLIP}/audio", 3).status_code == 200  # owner, unsent

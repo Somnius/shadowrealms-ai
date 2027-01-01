@@ -2,6 +2,7 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import setupUser from '../../../design/testing/setupUser';
 import { DesignProvider } from '../../../design';
 import Composer, { voiceOptions } from '../../chat/Composer';
+import { sttErrorText } from '../RecorderSheet';
 
 jest.mock('../../../app/http', () => ({
   API_URL: '/api',
@@ -99,6 +100,27 @@ test('record → review → transcribe → edit → send with the clip; the box 
   await u.click(screen.getByRole('button', { name: 'Send' }));
   expect(onSend).toHaveBeenCalledWith({ text: 'I open the door.', clipId: 'c'.repeat(32), source: 'voice' });
   await waitFor(() => expect(screen.queryByTestId('recorder-sheet')).toBeNull());
+});
+
+test('the other language was spoken: said so, translated to the write-in language, the saved button kept', async () => {
+  const u = setupUser();
+  localStorage.setItem('sr.voice.spokenLang', 'en');
+  getUserMedia.mockResolvedValue({ getTracks: () => [{ stop: jest.fn() }] });
+  mockAuthFetch.mockResolvedValue({ ok: true, status: 200, json: async () => ({ clip_id: 'c'.repeat(32), job_id: 'j1', state: 'queued' }) });
+  const api = jest.fn().mockResolvedValue({ ok: true, data: { state: 'done', text: 'Ανοίγω την πόρτα.', lang: 'el', lang_switched: true, translated: { lang: 'en', text: 'I open the door.' } } });
+  const onSend = jest.fn().mockResolvedValue(true);
+  renderIt({ api, campaignId: 1, locationId: 2, lang: 'en', writeLang: 'en', maxSeconds: 180, onSend });
+  await u.click(screen.getByRole('button', { name: 'Record a voice message' }));
+  await waitFor(() => expect(FakeRecorder.last && FakeRecorder.last.state).toBe('recording'));
+  await u.click(screen.getByRole('button', { name: 'Stop' }));
+  await act(async () => {
+    await u.click(screen.getByRole('button', { name: 'Transcribe' }));
+  });
+  expect(await screen.findByTestId('heard-other', {}, { timeout: 3000 })).toHaveTextContent('You spoke Greek');
+  await u.click(screen.getByRole('button', { name: 'Send' }));
+  expect(onSend).toHaveBeenCalledWith(expect.objectContaining({ text: 'I open the door.', original: { text: 'Ανοίγω την πόρτα.', lang: 'el' } }));
+  expect(localStorage.getItem('sr.voice.spokenLang')).toBe('en');
+  localStorage.removeItem('sr.voice.spokenLang');
 });
 
 test('microphone denied: the record button becomes mic-off with the Settings hint', async () => {
@@ -200,4 +222,32 @@ test('phone dictation started after a failed transcription stops when the sheet 
   } finally {
     delete window.SpeechRecognition;
   }
+});
+
+test('the "you spoke" note goes away when the language is picked by hand', async () => {
+  const u = setupUser();
+  localStorage.setItem('sr.voice.spokenLang', 'en');
+  getUserMedia.mockResolvedValue({ getTracks: () => [{ stop: jest.fn() }] });
+  mockAuthFetch.mockResolvedValue({ ok: true, status: 200, json: async () => ({ clip_id: 'c'.repeat(32), job_id: 'j1', state: 'queued' }) });
+  const api = jest.fn().mockResolvedValue({ ok: true, data: { state: 'done', text: 'Ανοίγω την πόρτα.', lang: 'el', lang_switched: true } });
+  renderIt({ api, campaignId: 1, locationId: 2, lang: 'en', writeLang: 'same', maxSeconds: 180, onSend: jest.fn() });
+  await u.click(screen.getByRole('button', { name: 'Record a voice message' }));
+  await waitFor(() => expect(FakeRecorder.last && FakeRecorder.last.state).toBe('recording'));
+  await u.click(screen.getByRole('button', { name: 'Stop' }));
+  await act(async () => {
+    await u.click(screen.getByRole('button', { name: 'Transcribe' }));
+  });
+  expect(await screen.findByTestId('heard-other', {}, { timeout: 3000 })).toBeInTheDocument();
+  await u.click(screen.getByRole('button', { name: 'Back' }));
+  await u.click(screen.getByTestId('spoken-en'));
+  await act(async () => {
+    await u.click(screen.getByRole('button', { name: 'Transcribe' }));
+  });
+  expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument(); // the text step again
+  expect(screen.queryByTestId('heard-other')).toBeNull();
+  localStorage.removeItem('sr.voice.spokenLang');
+});
+
+test('a server with no transcriber says so', () => {
+  ['stt_missing', 'whisper_missing', 'tinyasr_missing'].forEach((c) => expect(sttErrorText(c)).toMatch(/can’t write down recordings/));
 });

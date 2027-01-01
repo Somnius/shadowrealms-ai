@@ -13,7 +13,7 @@ jest.mock('../../../app/http', () => ({
 const wrap = (ui) => render(<DesignProvider><ToastProvider>{ui}</ToastProvider></DesignProvider>);
 const BASE = {
   engine: 'auto', threads: 4, beam: 4, retry_empty: true, tinyasr_flag: 0.9, engines: ['auto', 'tinyasr', 'whisper'],
-  speech_up: true, tinyasr: { binary: true, langs: ['el', 'en'] }, counts: { tinyasr: 3, whisper: 1, fallback: 1, failed: 0 },
+  speech_up: true, whisper_installed: true, tinyasr: { binary: true, langs: ['el', 'en'], detector: true }, counts: { tinyasr: 3, whisper: 1, fallback: 1, failed: 0 },
   whisper_loaded: false, vram_free_mb: 900, vram_needed_mb: 2150,
 };
 
@@ -24,7 +24,7 @@ test('shows the speech service state and saves the engine settings', async () =>
   const user = setupUser();
   wrap(<SttEnginePanel />);
   expect((await screen.findByText(/tinyasr languages:/)).parentElement).toHaveTextContent('el, en');
-  expect(screen.getByTestId('stt-counts')).toHaveTextContent('tinyasr 3, Whisper 1, fallbacks 1, failed 0');
+  expect(screen.getByTestId('stt-counts')).toHaveTextContent('tinyasr 3, Whisper 1, fallbacks 1, failed 0, language corrected 0');
   expect(screen.getByText(/GPU memory free/).parentElement).toHaveTextContent('900 / 2150 MB');
   await user.selectOptions(screen.getByLabelText('tinyasr CPU threads'), '6');
   await user.selectOptions(screen.getByLabelText(/tinyasr beam/), '2');
@@ -51,4 +51,25 @@ test('a speech service that is down is said so', async () => {
   mockFetch.mockResolvedValue({ ok: true, data: { ...BASE, speech_up: false, tinyasr: null, counts: null, vram_free_mb: null } });
   wrap(<SttEnginePanel />);
   expect(await screen.findByText(/speech service is not reachable/)).toBeInTheDocument();
+});
+
+test('without Whisper: its option is off, the retry is hidden and the way to add it is shown', async () => {
+  mockFetch.mockResolvedValue({ ok: true, data: { ...BASE, whisper_installed: false } });
+  wrap(<SttEnginePanel />);
+  expect(await screen.findByText(/build\.sh --whisper/)).toBeInTheDocument();
+  expect(screen.getByRole('option', { name: 'Whisper only (GPU)' })).toBeDisabled();
+  expect(screen.queryByLabelText(/Ask Whisper again/)).not.toBeInTheDocument();
+});
+
+test('“Whisper only” saved but Whisper gone: a warning', async () => {
+  mockFetch.mockResolvedValue({ ok: true, data: { ...BASE, engine: 'whisper', whisper_installed: false } });
+  wrap(<SttEnginePanel />);
+  expect(await screen.findByText(/every recording will fail/)).toBeInTheDocument();
+});
+
+test('neither engine installed: no claim that Whisper takes over', async () => {
+  mockFetch.mockResolvedValue({ ok: true, data: { ...BASE, whisper_installed: false, tinyasr: { binary: false, langs: [] } } });
+  wrap(<SttEnginePanel />);
+  expect(await screen.findByText(/Neither tinyasr nor Whisper/)).toBeInTheDocument();
+  expect(screen.queryByText(/recordings use Whisper/)).not.toBeInTheDocument();
 });
