@@ -146,6 +146,13 @@ and recreate the container with `docker compose up -d backend`. See [SECURITY_MO
 
 Cloud keys (Anthropic, OpenAI) and the Typesafe Jev key are not environment variables: an admin enters them in Admin, Ai System, and they are stored encrypted. See [AI_SYSTEMS.md](AI_SYSTEMS.md).
 
+### Speech (optional)
+
+| Variable | Default | What it does |
+|----------|---------|--------------|
+| `SPEECH_SECRET` | empty | Shared secret between the backend and the speech container. Setup and the other voice settings: [VOICE.md](VOICE.md). |
+| `COMPOSE_FILE` | not set | Read by Docker Compose, not by the app. `docker-compose.yml:docker-compose.whisper.yml` adds Whisper as a second transcriber (NVIDIA GPU). TinyASR is built in and needs neither. Rebuild the speech container after changing it. |
+
 ### Email (optional)
 
 | Variable | Default | What it does |

@@ -62,7 +62,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on pull requests and on pushes 
 
 CodeQL (`.github/workflows/codeql.yml`) scans Python and JavaScript, and Dependabot opens monthly update PRs for pip, npm, Docker and GitHub Actions.
 
-Run the same checks locally without Docker with the commands in [AGENTS.md](../AGENTS.md#commands). They include the speech tests, which CI doesn't run.
+Run the same checks locally without Docker with the commands in [AGENTS.md](../AGENTS.md#commands). They include the speech tests.
 
 Or with Docker:
 

@@ -18,7 +18,7 @@ Everything ShadowRealms AI runs on, the AI models it uses, and the tools it was 
 | Translator (language override, transcript fixes) | `llama-krikri-8b-instruct` | llama-swap or LM Studio | Temperature 0, game-term glossary, names kept out of the text |
 | Voices, English | [Piper](https://pypi.org/project/piper-tts/) `en_US-lessac-medium`, `en_US-ryan-high`, `en_GB-alan-medium`, `en_GB-jenny_dioco-medium`, `en_GB-cori-high` | CPU, the `speech` container | Licences per voice in `speech/app/catalog.py` |
 | Voices, Greek | [Pocket TTS Greek](https://huggingface.co/myned-ai/pocket-tts-greek) (kostas, spyros, eleni, athina); Piper `el_GR-rapunzelina-medium` as fallback | CPU, the `speech` container | CC BY 4.0 / CC0 |
-| Transcription | [faster-whisper](https://github.com/SYSTRAN/faster-whisper) `large-v3-turbo`, int8_float16; on the native install [tinyasr](https://github.com/dkaraush/tinyasr) (Greek and English models) first, Whisper as fallback | Whisper on the GPU; tinyasr on the CPU (a separate GPL-3.0 program, not in the Docker image) | Engine picked in Admin → AI system; Whisper loads when needed, unloads after 10 idle minutes |
+| Transcription | [TinyASR](https://github.com/dkaraush/tinyasr) (Greek and English models, language detector); optional: [faster-whisper](https://github.com/SYSTRAN/faster-whisper) `large-v3-turbo`, int8_float16 | TinyASR on the CPU (a separate Apache-2.0 program); Whisper on the GPU | Engine picked in Admin → AI system; Whisper loads when needed, unloads after 10 idle minutes |
 | Transcript check | [Laya-words](https://huggingface.co/somniusx/recmeets-laya-words) (from RecMeets) | CPU, ONNX Runtime, the `speech` container | Marks probably misheard words; Krikri fixes only those |
 
 Fallbacks: cloud → the role's local model → the other local model (Ollama last, while `OLLAMA_URL` is set). Details in [AI_SYSTEMS.md](AI_SYSTEMS.md).
@@ -70,7 +70,7 @@ Fallbacks: cloud → the role's local model → the other local model (Ollama la
 
 | | |
 |---|---|
-| Containers | Docker Compose: nginx, backend, PostgreSQL, Redis, ChromaDB, monitoring; the `speech` container for the voice (`--profile voice`: FastAPI 0.143, piper-tts 1.8, pocket-tts 3.3, faster-whisper 1.2 on CTranslate2 4.8, PyAV for Opus); the frontend container only for development (`--profile dev`) |
+| Containers | Docker Compose: nginx, backend, PostgreSQL, Redis, ChromaDB, monitoring; the `speech` container for the voice (`--profile voice`: FastAPI 0.143, piper-tts 1.8, pocket-tts 3.3, TinyASR; faster-whisper 1.2 as an extra); the frontend container only for development (`--profile dev`) |
 | Web server | nginx (`nginx:alpine`) on Docker, Caddy 2.11 on the native install: serves the built frontend, proxies `/api`, strict Content-Security-Policy |
 | Native install | uv (python-build-standalone 3.12) venvs, PostgreSQL 16.16 (portable build), Redis 7.4 (built from source), Caddy, static ffmpeg; one folder, no root ([NATIVE.md](NATIVE.md)) |
 | GPU stats | monitoring container (Python 3.11, psutil, GPUtil, nvidia-ml-py) with the NVIDIA container runtime |

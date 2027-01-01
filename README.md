@@ -74,13 +74,13 @@ ShadowRealms AI is a web app for running World of Darkness chronicles with an AI
 
 ### Voice
 
-It runs on your own server, unless Google's Gemini voices are turned on (by a site admin, or by a player with their own key), in the optional speech service (Piper and Pocket TTS for the voices; Whisper on the GPU for transcription, and on the native install tinyasr on the CPU first, with Whisper as fallback). Details in [docs/VOICE.md](docs/VOICE.md).
+It runs on your own server, unless Google's Gemini voices are turned on (by a site admin, or by a player with their own key), in the optional speech service (Piper and Pocket TTS for the voices; TinyASR on the CPU for transcription, and Whisper on the GPU as an extra). Details in [docs/VOICE.md](docs/VOICE.md).
 
 - **Listen.** The ear in a room's header reads the chat aloud, with the phone's own voices or the server's. A character speaks with a voice of its gender (female, male or neutral, set on its sheet), or a voice its player picks; the Storyteller, actions and dice use the chronicle's narrator voice, in American English, British English or Greek. The chronicle's creator sets what's read by default (Storyteller, in character, out of character, dice) and each player can turn things off, with speed (0.75–2×) and volume.
 - **Read along.** Lines are spoken sentence by sentence, so a long reply starts after its first sentence. The message being read is highlighted and followed, and the bar shows the sentence being said. "Read this" and "Read from here" on any message (long press on a phone), and a catch-up choice when you turn Listen on (last 3, last 10, from where you stopped). Dice are read as one sentence in your language.
 - **Speak.** The mic in the message box records up to 3 minutes (per chronicle), with a large timer and a ring that pulses every 5 seconds and changes colour after each minute. Listen back with seek and speed, pick the language you spoke (🇬🇷 / 🇬🇧), transcribe, fix the text and send it in character, as a quote or out of character. Hold Space to talk on a computer, or use the phone's own dictation.
 - **Voice messages for everyone.** Voice lines carry a mic every player sees and the recording plays from the chat. Recordings are kept for the chronicle's lifetime as Opus at 16 kbps, and deleted with their message or the chronicle (or all at once by the Storyteller).
-- **Transcription that doesn't need the GPU** (native install). tinyasr transcribes on the CPU, so voice messages still work while the Storyteller's model fills the GPU; Whisper takes over when tinyasr hears nothing. Admin → AI system → Speech recognition picks Auto, tinyasr only or Whisper only.
+- **Transcription that doesn't need the GPU.** TinyASR transcribes Greek and English on the CPU, so voice messages still work while the Storyteller's model fills the GPU. It notices when you speak the other language than the button says. Whisper can be added for an NVIDIA GPU (it's better in English), and Admin → AI system → Speech recognition picks the engine.
 - **Transcript check.** The chronicle's names and a game glossary are given to the transcriber, [Laya-words](https://huggingface.co/somniusx/recmeets-laya-words) marks the words that were probably misheard, and Llama-Krikri fixes only those, keeping slang and swearing.
 - **In your language.** Read and hear the chat in English or Greek whatever each player writes, with "Show original" under every translated line; speak Greek and send English. The translator keeps the chronicle's names untouched.
 - **Greek names in English voices** are said the Greek way, not spelled letter by letter.
@@ -131,7 +131,7 @@ It runs on your own server, unless Google's Gemini voices are turned on (by a si
 You need Linux and an NVIDIA GPU (strongly recommended), plus one of two ways to run it:
 
 - **Docker**: Docker with the Compose v2 plugin. The simplest if you already use Docker.
-- **Native**: no Docker and no root, nothing installed system-wide. Everything runs as plain processes from one folder with its own Python, PostgreSQL, Redis and web server. Building it needs `uv`, `gh`, `curl`, `make`, a C compiler and Node 22 for the frontend (`cargo` too for tinyasr). About 3.7 GB instead of 23 GB of images, and it starts in about 2 s. This is how my own site runs. See [docs/NATIVE.md](docs/NATIVE.md).
+- **Native**: no Docker and no root, nothing installed system-wide. Everything runs as plain processes from one folder with its own Python, PostgreSQL, Redis and web server. Building it needs `uv`, `gh`, `curl`, `make`, a C compiler and Node 22 for the frontend (`cargo` is optional: without it TinyASR comes ready-made from the release). About 3.7 GB instead of 23 GB of images, and it starts in about 2 s. This is how my own site runs. See [docs/NATIVE.md](docs/NATIVE.md).
 
 The models run outside both: [llama-swap](https://github.com/mostlygeek/llama-swap) behind [opencode-local-gate](https://github.com/Somnius/opencode-local-gate) (what I use, set up in [docs/LOCAL_GATE.md](docs/LOCAL_GATE.md)), or [LM Studio](https://lmstudio.ai/). The [Installation](https://github.com/Somnius/shadowrealms-ai/wiki/Installation) page in the wiki has every step in detail.
 
@@ -170,7 +170,7 @@ lms load text-embedding-bge-m3 -y
 
 ```bash
 (cd frontend && npm ci && npm run build)   # or ./scripts/build-frontend.sh if you have Docker
-native/build.sh --voice     # the runtime in ~/.local/share/shadowrealms (drop --voice for no speech; tinyasr needs cargo, without it Whisper does all the transcribing)
+native/build.sh --voice     # the runtime in ~/.local/share/shadowrealms (drop --voice for no speech; --whisper adds Whisper for an NVIDIA GPU)
 native/setup.sh             # settings with fresh secrets, an empty database, and the built frontend
 ./site.sh mode native       # make site.sh drive the native install
 ./site.sh start
@@ -200,7 +200,7 @@ For development, `docker compose --profile dev up -d frontend` starts the live-r
 | Embeddings | bge-m3, on the CPU through llama-swap (or `text-embedding-bge-m3` in LM Studio) | `EMBEDDING_URL`, `EMBEDDING_MODEL` (the collections are re-embedded at the next start if the model changes) |
 | Translator | `llama-krikri-8b-instruct` | Admin, AI system |
 | Voices | Piper (English: lessac, ryan, alan, jenny, cori) and Pocket TTS Greek (kostas, spyros, eleni, athina; Piper rapunzelina as fallback) | the speech service, catalog in `speech/app/catalog.py` |
-| Transcription | faster-whisper `large-v3-turbo` on the GPU; on the native install tinyasr on the CPU (Greek and English models) first, with Whisper as fallback; checked by Laya-words | Admin, AI system, Speech recognition; `VOICE_STT_MODEL`, `VOICE_TRANSCRIPT_CHECK` |
+| Transcription | TinyASR on the CPU (Greek and English models); faster-whisper `large-v3-turbo` on the GPU as an extra; checked by Laya-words | Admin, AI system, Speech recognition; `VOICE_STT_MODEL`, `VOICE_TRANSCRIPT_CHECK` |
 
 - It's developed on Linux with a 16 GB NVIDIA GPU (RTX 4080 SUPER) and 62 GB of RAM. Krikri takes about 6 GB of VRAM (7.7 GB in use with the desktop); Qwen4 takes nearly the whole card (15.5 GB in use) and about 52 GB of RAM in total while it's loaded, and stops after 5 idle minutes. Idle, with no model loaded, the whole site adds about 1 GB of RAM.
 - With less hardware, use Krikri for both languages: set the English role to it in Admin, AI system.
@@ -211,12 +211,12 @@ For development, `docker compose --profile dev up -d frontend` starts the live-r
 
 | | |
 |---|---|
-| Voice | [Piper](https://pypi.org/project/piper-tts/) and [Pocket TTS](https://huggingface.co/myned-ai/pocket-tts-greek) for speech, [tinyasr](https://github.com/dkaraush/tinyasr) (CPU) and [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (GPU) for transcription, Laya-words on ONNX Runtime for the transcript check, FastAPI, Opus recordings |
+| Voice | [Piper](https://pypi.org/project/piper-tts/) and [Pocket TTS](https://huggingface.co/myned-ai/pocket-tts-greek) for speech, [TinyASR](https://github.com/dkaraush/tinyasr) (CPU) and, as an extra, [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (GPU) for transcription, Laya-words on ONNX Runtime for the transcript check, FastAPI, Opus recordings |
 | AI models | Strata Qwen4-35B-A3B for English and Llama-Krikri 8B for Greek, on [llama-swap](https://github.com/mostlygeek/llama-swap) behind [opencode-local-gate](https://github.com/Somnius/opencode-local-gate) or in [LM Studio](https://lmstudio.ai); bge-m3 embeddings; **Laya**, our own fine-tuned mmBERT chat classifier on ONNX Runtime (CPU); optional Anthropic / OpenAI / Typesafe Jev with an admin-set key |
 | Memory and rules search | RAG on ChromaDB 1.5.9 with bge-m3 |
 | Backend | Python 3.12, Flask 3.1 on gunicorn, PostgreSQL 16, Redis 7, server-sent events |
 | Frontend | React 18, Vite 8, react-router 7, motion, i18next (English and Greek), DOMPurify, d3, own SVG design system |
-| Infrastructure | Two installs from the same tree: native (uv-built Python 3.12 venvs, portable PostgreSQL 16 and Redis 7, Caddy, static ffmpeg, all under one folder, no root) or Docker Compose (nginx, NVIDIA container runtime for the voice). `site.sh` drives either |
+| Infrastructure | Two installs from the same tree: native (uv-built Python 3.12 venvs, portable PostgreSQL 16 and Redis 7, Caddy, static ffmpeg, all under one folder, no root) or Docker Compose (nginx, NVIDIA container runtime for the monitor and the optional Whisper). `site.sh` drives either |
 | Quality and security | GitHub Actions (pytest, Jest, ESLint, schema checks), CodeQL, Dependabot, branch protection |
 
 The full list with versions, how Laya was trained, and how each release was built: [docs/TECH_STACK.md](docs/TECH_STACK.md).

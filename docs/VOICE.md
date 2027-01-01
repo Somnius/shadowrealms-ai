@@ -105,7 +105,7 @@ Rate limits per user: translations 60 a minute, translate 20 a minute (200 an ho
 
 ## Transcript check (0.21)
 
-When you tap Transcribe, the text is checked before you see it. Nothing is ever held up: if a step is missing, down or slow, you get Whisper's text unchanged.
+When you tap Transcribe, the text is checked before you see it. Nothing is ever held up: if a step is missing, down or slow, you get the transcriber's text unchanged.
 
 1. **Hint.** Whisper gets the chronicle's character, NPC and location names and a short World of Darkness glossary as its `initial_prompt` (≤ 400 characters). It only nudges spellings.
 2. **Flags.** In the speech service, Laya-words scores Whisper's unsure words (word probability < 0.985, 3+ letters; least sure first, up to 12, within 2 s; about 0.12 s a word on 4 CPU threads): "is the word marked ⟦ ⟧ a recognition mistake?", asked with the 10 words each side. The input is built exactly as RecMeets builds it (laya.common.build_sequence).
@@ -167,7 +167,7 @@ The `speech` container turns text into audio (TTS) and voice clips into text (tr
 - It is opt-in: `docker compose --profile voice up -d speech`. A plain `docker compose up -d` does not start it.
 - Limits: 8 CPUs (`cpus: 8`), the server runs under `nice -n 10`, ffmpeg uses 2 threads, Pocket TTS 1 thread.
 - Models are mounted read-only from `data/voice/models` and are never downloaded at run time (`HF_HUB_OFFLINE=1`). Audio goes to `data/voice/cache` (`tts/` for spoken lines, `clips/` for transcoded clips).
-- Image base: `nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04` (about 2.9 GB to download), CPU-only torch for Pocket TTS, faster-whisper on the GPU.
+- Image base: `python:3.12-slim`, with CPU-only torch for Pocket TTS. Everything runs on the CPU; Whisper on the GPU is an extra (below).
 
 ### Engines and voices
 
@@ -185,14 +185,14 @@ Before speaking, text is cleaned: markdown removed, links dropped, and for Greek
 
 | call | what it does |
 |---|---|
-| `GET /health` | Whisper loaded or not, free VRAM, queue depths, Pocket TTS state |
+| `GET /health` | which transcribers are installed, Whisper loaded or not, free VRAM, queue depths, Pocket TTS state |
 | `GET /voices` | the catalog with licences and which role each voice is the default for |
 | `POST /tts` | JSON `{text, lang, voice?, gender?, accent?, role?, cloud?}` (`cloud: {tier, model}` for Gemini, 0.23; tier `own` also carries the player's `key`) → a job. If the line is already cached the job comes back `done` at once |
 | `POST /cloud/check` | JSON `{key}` → `{ok}` or `{ok: false, error}`: whether Google accepts a player's own Gemini key |
 | `GET /tts/<job>` | job status: `queued` (with `position`), `running`, `done` (with `key`), `failed` (with `error`) |
 | `GET /audio/<key>?fmt=ogg\|m4a` | the spoken line, Ogg/Opus or an AAC copy for phones that cannot play Opus |
 | `POST /stt` | multipart `file` + `lang` (`el` or `en`), optional `clip` (the id to keep it under, 32 hex characters) → a job; the clip is checked and transcoded before it is queued |
-| `GET /stt/<job>` | job status; `done` has `text`, `duration` and `clip` |
+| `GET /stt/<job>` | job status; `done` has `text`, `duration`, `clip`, `engine`, `lang` (what it was written in) and `picked` (the button) |
 | `DELETE /audio/<key>` | removes a spoken line (the backend calls it when the last message using it is deleted) |
 | `GET /clips/<clip>?fmt=ogg\|m4a` | the stored clip (the AAC copy is made on first request) |
 | `DELETE /clips/<clip>` | removes a clip and its copy |
@@ -207,40 +207,60 @@ TTS audio is cached by a hash of the engine version, voice, bitrate and cleaned 
 - Stored as Ogg/Opus, mono, 16 kbps, `-application voip` (about 115 KB a minute). Phase 0 found no accuracy loss at 16 kbps.
 - The raw upload is deleted as soon as the transcode finishes, whatever happens.
 
-### Transcription and the GPU
+### Transcription: TinyASR, and Whisper as an extra
 
-- faster-whisper `large-v3-turbo`, `int8_float16`, on CUDA, with voice activity filtering. One transcription at a time; at most 8 waiting (`queue_full` after that). TTS has its own queue and never waits for transcription.
-- Whisper loads on the first clip and unloads after 10 idle minutes (`VOICE_STT_IDLE_SECONDS`).
-- Before loading it checks free VRAM with `nvidia-smi`. Below `VOICE_STT_VRAM_MB` (default 2150: the measured 1.6 GB plus headroom) the job fails with `gpu_busy`; the app then suggests the phone's own dictation. It never unloads anyone else's model.
+[TinyASR](https://github.com/dkaraush/tinyasr) is a small speech recogniser in Rust that runs on the CPU (INT4 models, about 40 MB per language file). It transcribes every recording by default, in both installs, and works while the chat model fills the GPU. One transcription at a time; at most 8 waiting (`queue_full` after that). TTS has its own queue and never waits for it.
 
-### tinyasr and the engine choice
-
-[tinyasr](https://github.com/dkaraush/tinyasr) is a small speech recogniser in Rust that runs on the CPU (INT4 models, about 35-40 MB each, Greek and English). It works while the chat model fills the GPU, which is exactly when Whisper says `gpu_busy`.
-
-Admin → AI system → **Speech recognition** picks the engine for the next recording, with no restart:
+Whisper (faster-whisper `large-v3-turbo`, `int8_float16`, CUDA) is optional. Admin → AI system → **Speech recognition** picks the engine for the next recording, with no restart:
 
 | Engine | What happens |
 |---|---|
-| **Auto** (default) | tinyasr first. Whisper when tinyasr isn't installed, fails, or hears nothing (that last one can be turned off). If Whisper can't run either (`gpu_busy`), tinyasr's answer stands. |
+| **Auto** (default) | TinyASR. If Whisper is installed, it steps in when TinyASR is missing, fails or hears nothing (that last one can be turned off). If Whisper can't run either (`gpu_busy`), TinyASR's answer stands. |
 | tinyasr only | CPU only, never touches the GPU. |
-| Whisper only | how it worked before. |
+| Whisper only | Every recording goes to Whisper. Can't be picked when Whisper isn't installed. |
 
-The same panel sets tinyasr's CPU threads (1-8, default 4) and beam (1-8, default 4), and shows whether the program and its models are installed, how much GPU memory is free, and how many recordings each engine took since the speech service started.
+The same panel sets TinyASR's CPU threads (1-8, default 4) and beam (1-8, default 4), and shows what is installed, how much GPU memory is free, and how many recordings each engine took since the speech service started.
 
-Measured on six real clips from the test chronicle (Whisper's saved text as the reference, so this shows tinyasr matches Whisper, not that it beats it):
+**Which one is better?** Measured on 2027-01-01 with 200 random clips per language from the [FLEURS](https://huggingface.co/datasets/google/fleurs) test set (about 34 minutes each, CC BY 4.0), stored the way the app stores recordings (Opus, 16 kbps). "Noisy" has four other voices mixed in, 10 dB below the speaker. Word error rate, lower is better; the 95% range is in brackets:
 
-| | Whisper (GPU) | tinyasr (CPU, 4 threads) |
+| | TinyASR before (0.34, 0.35) | TinyASR now | Whisper |
+|---|---|---|---|
+| Greek | 12.2% (9.7-15.0) | **10.7%** (9.3-12.2) | 13.4% (11.8-15.0) |
+| Greek, noisy | 18.6% (15.4-21.8) | **17.9%** (15.1-21.0) | 21.8% (19.0-25.3) |
+| English | 11.4% (9.4-13.6) | 8.9% (7.7-10.1) | **5.9%** (4.9-6.7) |
+| English, noisy | 19.0% (16.8-21.4) | 15.0% (13.5-16.6) | **8.6%** (7.5-10.1) |
+| Clips with no text at all (of 800) | 16 | 1 | 0 |
+
+So TinyASR is the better one in Greek, and Whisper in English, most of all with noise. If your table plays in English and the GPU has room, "Whisper only" is worth it. FLEURS is people reading sentences aloud, not a game table, and numbers written as digits count as errors for every engine.
+
+One clip of 6-15 s takes TinyASR 0.3-0.6 s with 4 threads and 70-110 MB of memory, loading included (Ryzen 9 5950X); nothing stays in memory between clips.
+
+**The language you speak.** The button on the recorder says which language to expect. TinyASR's language detector (4 MB, Greek or English only) listens first, and when it's sure the other one was spoken, the clip is transcribed in that language and the player is told. It's sure when the language it hears is at least nine times likelier than the picked one, and likely enough in itself (0.5 with under 3 s of speech, 0.2 above). Under 1 s the button always wins. The limits were set on 100 FLEURS clips per language and checked on 100 others, each cut to 2.5, 4 and 7 s, clean and noisy. With the right button it never switched (1,196 checks). With the wrong one, it put this many right:
+
+| Speech in the clip | Greek spoken | English spoken |
 |---|---|---|
-| Greek clips (5) | reference | same words on all 5, punctuation aside |
-| Time per clip, 4-13 s of audio | 0.33-0.45 s warm, 2.8 s cold | 0.22-0.42 s, model load included every time |
-| While the 13.9 GB English model is loaded | refused (`gpu_busy`) | works |
-| One clip tagged English but spoken in Greek | "1, 2, 3, 4, DOKIMY" | the English model hears nothing, so Auto asks Whisper |
+| 1-2 s | 39 of 142 | 94 of 124 |
+| 2-5 s | 157 of 264 | 262 of 288 |
+| over 5 s | 153 of 193 | 185 of 185 |
 
-**The transcript check with tinyasr.** tinyasr gives no confidence per word, so Laya can't pick the "unsure" words the way it does for Whisper. Instead it reads up to 12 of the longest words (names and rare words are long) with "Engine confidence: unknown". Those scores run higher on words that were right, so a tinyasr word only goes to Krikri when Laya is at least 0.9 sure it's wrong (Whisper's words: 0.7). On 38 tinyasr words that matched Whisper, 0.7 would have flagged 4 and 0.9 flagged none. The threshold is in the same admin panel (0.70-0.95).
+So the button still matters, most of all for short Greek lines. English with a strong Greek accent wasn't measured.
 
-**Install.** `native/build.sh --voice` builds `speech/tinyasr` (needs `cargo`) into `runtime/bin/sr-tinyasr` and downloads the three model files from [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) at a pinned revision, checked by SHA-256, into `VOICE_MODELS_DIR/tinyasr/`. The Docker speech image doesn't include it yet, so there Auto uses Whisper (the admin panel says so).
+**The transcript check with TinyASR.** TinyASR gives no confidence per word, so Laya can't pick the "unsure" words the way it does for Whisper. Instead it reads up to 12 of the longest words (names and rare words are long) with "Engine confidence: unknown". Those scores run higher on words that were right, so a TinyASR word only goes to Krikri when Laya is at least 0.9 sure it's wrong (Whisper's words: 0.7). On 38 TinyASR words that matched Whisper, 0.7 would have flagged 4 and 0.9 flagged none. The threshold is in the same admin panel (0.70-0.95).
 
-**Licence.** tinyasr and its models are GPL-3.0. ShadowRealms is MIT, so tinyasr is kept as a separate program that the speech service runs per recording (the way it runs ffmpeg); its source and licence are in `speech/tinyasr/`.
+**Install.**
+
+- Native: `native/build.sh --voice` builds `speech/tinyasr` with `cargo`, or without `cargo` takes the program from the GitHub release of the same version, and downloads the models into `VOICE_MODELS_DIR/tinyasr/`.
+- Docker: it's in the speech image, models included. The image needs no GPU.
+- The models come from [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) at a pinned revision, checked by SHA-256 (`speech/tinyasr/fetch-models.sh`).
+
+**Adding Whisper** (an NVIDIA GPU, about 3 GB of disk):
+
+- Native: `native/build.sh --whisper`, then `./site.sh restart`. It downloads the model too. Later updates keep it.
+- Docker: put `COMPOSE_FILE=docker-compose.yml:docker-compose.whisper.yml` in `.env`, build the speech container again, and have the model in `data/voice/models/faster-whisper` (the cache layout of `huggingface_hub`, from `mobiuslabsgmbh/faster-whisper-large-v3-turbo`). **If your Docker site already used Whisper, you need this line to keep it.**
+
+Whisper loads on its first clip and unloads after 10 idle minutes (`VOICE_STT_IDLE_SECONDS`). Before loading it checks free VRAM with `nvidia-smi`. Below `VOICE_STT_VRAM_MB` (default 2150: the measured 1.6 GB plus headroom) the job fails with `gpu_busy`; with "Whisper only", the app then suggests the phone's own dictation. It never unloads anyone else's model.
+
+**Licence.** TinyASR and its models are Apache-2.0 (GPL-3.0 before 2026-12-29). It runs as a separate program, once per recording, the way ffmpeg does; its licence is in `speech/tinyasr/`.
 
 ### Settings (`.env`)
 

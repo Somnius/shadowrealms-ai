@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The recorder hears when you speak the other language than the button says (Greek or English): when it's sure, the line is written in the language you spoke, and you're told.
+- Docker: voice messages are transcribed on the CPU by TinyASR, so they work while the chat model fills the graphics card. The speech image needs no NVIDIA card.
+- Releases carry the TinyASR program, so the native install with voice needs no Rust.
+
+### Changed
+
+- Better transcription with TinyASR: a newer version, and the right model for English. On public test recordings, word errors went from 12.2% to 10.7% in Greek and from 11.4% to 8.9% in English, and almost no recording comes back empty. The numbers, next to Whisper's, are in docs/VOICE.md.
+- Whisper is an optional extra (about 3 GB): `native/build.sh --whisper`, or `docker-compose.whisper.yml`. A native install that has it keeps it. **A Docker site that used Whisper needs `COMPOSE_FILE=docker-compose.yml:docker-compose.whisper.yml` in `.env` to keep it.** Admin → AI system → Speech recognition shows whether it's installed.
+- TinyASR and its models are under Apache 2.0 now (they were GPL-3.0).
+
 ### Fixed
 
 - Storyteller replies that reach the length limit end at the last complete sentence, without half a roll tag or an open quote. The Storyteller is also told how many words fit, so fewer replies get there.
@@ -34,7 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Tested
 
-- 0.35.0 on Docker: a fresh install, and an upgrade of a real 0.33.0 site (every table came through unchanged). Known limit there: a voice message can't be transcribed while the chat model fills the graphics card, because the Docker image has Whisper but not tinyasr (docs/VOICE.md).
+- 0.35.0 on Docker: a fresh install, and an upgrade of a real 0.33.0 site (every table came through unchanged).
 
 ## [0.35.0] - 2026-12-24
 

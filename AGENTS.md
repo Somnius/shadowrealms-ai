@@ -64,7 +64,7 @@ temp/venv-test/bin/python -m pytest -q backend/tests/unit/test_translation.py
 
 While working, run the tests for what you changed. Run the full set once before you finish.
 
-**What CI doesn't cover:** it never runs `speech/tests`, and a push that only touches `speech/`, `native/`, `ml/` or most of `docs/` doesn't start it at all. Run those checks yourself. The PostgreSQL schema check is the other way round: it runs in CI, or locally only with an empty PostgreSQL 16.
+**What CI doesn't cover:** a push that only touches `native/`, `ml/` or most of `docs/` doesn't start it at all. Run those checks yourself. The PostgreSQL schema check is the other way round: it runs in CI, or locally only with an empty PostgreSQL 16.
 
 ## Rules
 

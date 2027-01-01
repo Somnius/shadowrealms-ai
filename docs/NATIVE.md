@@ -38,7 +38,7 @@ Everything lives under one folder (`SR_HOME`): `runtime/` (Python, venvs, binari
 
 The backend shrank the most because the Docker image installed packages the code never imports: `torch` with its CUDA libraries, `sentence-transformers`, `Flask-SocketIO`, `python-socketio`, `uvicorn`, `loguru`, `healthcheck` and the test tools. Embeddings come from the model server since 0.33, so torch isn't needed. A second pass dropped SQLAlchemy, Flask-SQLAlchemy, Flask-Migrate, alembic, openai and pdfplumber, which nothing in `backend/`, `books/`, `monitoring/` or `ml/laya/` imports either (the tests still pass: 1631). The native list is `native/requirements-backend.txt`.
 
-The speech venv drops 869 MB of libraries Whisper and Pocket TTS don't load: cuDNN's precompiled-engine and RNN libraries, the alternative NVRTC build and networkx. Tested by moving them aside and running Piper, Pocket TTS and Whisper (EN and EL) again; warm transcription stayed at 0.26 s. sympy stays: torch imports it for Pocket TTS (removing it broke Pocket TTS).
+With Whisper (`--whisper`; the 2.6 GB in the table), the speech venv drops 869 MB of libraries Whisper and Pocket TTS don't load: cuDNN's precompiled-engine and RNN libraries, the alternative NVRTC build and networkx. Tested by moving them aside and running Piper, Pocket TTS and Whisper (EN and EL) again; warm transcription stayed at 0.26 s. sympy stays: torch imports it for Pocket TTS (removing it broke Pocket TTS).
 
 ### Time
 
@@ -102,7 +102,7 @@ Overall memory is about the same. The native setup has no Docker daemons, which 
 
 ```bash
 export SR_HOME=~/.local/share/shadowrealms   # the default; everything goes here
-native/build.sh --voice                      # runtime (drop --voice for no speech)
+native/build.sh --voice                      # runtime (drop --voice for no speech; --whisper adds Whisper for an NVIDIA GPU)
 native/setup.sh                              # new install: settings with fresh secrets, empty database
 #   or, from a running Docker install (it holds the default ports, so pick others):
 #   SR_HTTP_PORT=58080 SR_BACKEND_PORT=55000 SR_PG_PORT=55432 SR_REDIS_PORT=56379 \
@@ -114,7 +114,7 @@ native/sr-native.sh update                   # after pulling new code (or ./site
 ```
 
 - `settings.env` in SR_HOME is the native `.env` (same keys). `native/render_env.py` turns it into the backend's and speech's environment at each start, with the native ports and paths; nothing comes from Docker.
-- `update` runs `build.sh` again (with `--voice` if speech is installed), builds the frontend with `npm`, swaps it into `SR_HOME/web` and restarts. `/api/version` comes from the repo's `env.template`, so it follows the code.
+- `update` runs `build.sh` again (with `--voice` if speech is installed, and `--whisper` if Whisper is), builds the frontend with `npm`, swaps it into `SR_HOME/web` and restarts. `/api/version` comes from the repo's `env.template`, so it follows the code.
 - Everything runs in UTC, whatever the server's zone is: `render_env.py` sets `TZ` and `PGTZ`, and PostgreSQL gets `timezone = 'UTC'` (`start` adds the line to an older install). Stored times are UTC, as in Docker. The nightly backup still goes by the server's local hour ([BACKUPS.md](BACKUPS.md#nightly)).
 - `stop` waits for every process to end (the backend gets up to 35 s to finish open requests, then it's killed), so a restart always finds the ports free.
 - If `setup.sh` fails halfway it removes the database it had started to make; fix the problem and run it again.
@@ -167,7 +167,7 @@ The cost: when the gate is down, a player gets "the AI is unavailable" instead o
 
 ## Speech recognition on the CPU (tinyasr)
 
-`build.sh --voice` also builds tinyasr and downloads its models, so voice messages get transcribed even while the chat model fills the GPU. Details and numbers in [VOICE.md](VOICE.md#tinyasr-and-the-engine-choice).
+`build.sh --voice` also installs TinyASR and its models, so voice messages get transcribed even while the chat model fills the GPU. With `cargo` it's built here; without it, the program comes from the GitHub release of the same version. Whisper is an extra since 0.36 (`build.sh --whisper`); an install that already has it keeps it. Details and numbers in [VOICE.md](VOICE.md#transcription-tinyasr-and-whisper-as-an-extra).
 
 ## Not done yet
 
