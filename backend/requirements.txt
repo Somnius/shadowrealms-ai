@@ -47,7 +47,7 @@ mypy>=2.4.0
 
 # Production Server
 gunicorn>=26.2.0  # APP_SERVER=gunicorn (backend/gunicorn.conf.py)
-uvicorn>=0.55.0
+uvicorn>=0.58.0
 
 # System Monitoring
 psutil>=7.2.2
