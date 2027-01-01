@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.36.0] - 2027-01-01
+
 ### Added
 
 - The recorder hears when you speak the other language than the button says (Greek or English): when it's sure, the line is written in the language you spoke, and you're told.
