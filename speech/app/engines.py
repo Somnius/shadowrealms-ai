@@ -79,6 +79,20 @@ class WhisperEngine:
         self.last_used = 0.0
         self.load_seconds = None
 
+    def installed(self):
+        """The packages and the model are there (Whisper is an optional extra)."""
+        import glob
+        import importlib.util
+        root = os.path.join(config.MODELS_DIR, "faster-whisper")
+        name = config.STT_MODEL.rsplit("/", 1)[-1]
+        # faster-whisper's short names: "large" is large-v3, "distil-x" is ...distil-whisper-x
+        pattern = "*" + glob.escape({"large": "large-v3"}.get(name, name))
+        if name.startswith("distil-"):
+            pattern = f"*distil*{glob.escape(name[len('distil-'):])}*"
+        have = os.path.isdir(config.STT_MODEL) or glob.glob(
+            os.path.join(root, f"models--{pattern}", "snapshots", "*", "model.bin"))
+        return bool(have) and importlib.util.find_spec("faster_whisper") is not None
+
     @property
     def loaded(self):
         return self._model is not None
@@ -101,6 +115,8 @@ class WhisperEngine:
         # words: word timestamps (and so per-word probabilities) only when the check wants them
         with self._lock:
             if self._model is None:
+                if not self.installed():
+                    raise Refused("whisper_missing", "Whisper is not installed in the speech service")
                 self._load()
             self.last_used = time.time()
             segs, info = self._model.transcribe(
@@ -126,7 +142,8 @@ class WhisperEngine:
 
 class TinyAsrEngine:
     """tinyasr on the CPU (speech/tinyasr): one process per recording, so nothing stays in memory
-    between clips; the model loads in ~0.15 s. Gives words and times, but no per-word confidence."""
+    between clips; the model loads in ~0.15 s. Gives words and times, but no per-word confidence.
+    Its language detector listens first: a clip surely in the other language is written in that one."""
 
     def __init__(self):
         self.last_seconds = None
@@ -146,10 +163,12 @@ class TinyAsrEngine:
     def status(self):
         return dict(binary=bool(self._bin()),
                     langs=[l for l in config.TINYASR_MODELS if self.available(l)],
+                    detector=os.path.exists(os.path.join(config.TINYASR_DIR, config.TINYASR_LID)),
                     last_seconds=self.last_seconds)
 
     def transcribe(self, path, lang, phrases=None, threads=None, beam=None):
-        """(text, duration, words): words are (word, None), tinyasr gives no confidence."""
+        """(text, duration, words, language): words are (word, None), tinyasr gives no confidence;
+        language: the one it was written in, which is not `lang` when the other was surely spoken."""
         import json
         import tempfile
         if not self.available(lang):
@@ -161,8 +180,14 @@ class TinyAsrEngine:
                               "-f", "f32le", "-"], capture_output=True, timeout=120)
         if pcm.returncode != 0:
             raise RuntimeError("ffmpeg could not decode the clip")
-        cmd = [self._bin(), "--model", self.model(lang), "--vad", os.path.join(config.TINYASR_DIR, "silero_vad.onnx"),
+        cmd = [self._bin(), "--vad", os.path.join(config.TINYASR_DIR, "silero_vad.onnx"),
                "--lang", lang, "--threads", str(threads), "--beam", str(beam)]
+        for code in config.TINYASR_MODELS:
+            if self.available(code):
+                cmd += ["--model", f"{code}={self.model(code)}"]
+        lid = os.path.join(config.TINYASR_DIR, config.TINYASR_LID)
+        if os.path.exists(lid):
+            cmd += ["--lid", lid]
         tmp = None
         try:
             if phrases:
@@ -186,7 +211,7 @@ class TinyAsrEngine:
         out = json.loads(r.stdout)
         self.last_seconds = round(time.perf_counter() - t0, 3)
         words = [(w[0], None) for w in out.get("words") or [] if str(w[0]).strip()]
-        return out.get("text", "").strip(), float(out.get("audio_s") or audio_s), words
+        return out.get("text", "").strip(), float(out.get("audio_s") or audio_s), words, out.get("lang") or lang
 
 
 def voice_ready(vid, piper, pocket):

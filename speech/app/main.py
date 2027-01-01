@@ -1,4 +1,4 @@
-"""ShadowRealms speech service: TTS (Piper, Pocket TTS Greek) and STT (faster-whisper) as jobs.
+"""ShadowRealms speech service: TTS (Piper, Pocket TTS Greek) and STT (tinyasr, Whisper as an extra) as jobs.
 
 Bound to 127.0.0.1; every call needs the X-Speech-Secret header (SPEECH_SECRET).
 """
@@ -40,7 +40,7 @@ def _tts_paths(key):
 
 
 # which engine answered, since the start (shown in Admin -> Speech recognition)
-stt_counts = {"tinyasr": 0, "whisper": 0, "fallback": 0, "failed": 0}
+stt_counts = {"tinyasr": 0, "whisper": 0, "fallback": 0, "failed": 0, "switched": 0}
 _counts_lock = threading.Lock()
 
 
@@ -50,7 +50,7 @@ def _count(key):
 
 
 def _whisper(p):
-    return whisper.transcribe(p["ogg"], p["lang"], p.get("prompt"), words=bool(p.get("check")))
+    return (*whisper.transcribe(p["ogg"], p["lang"], p.get("prompt"), words=bool(p.get("check"))), p["lang"])
 
 
 def _tinyasr(p):
@@ -58,22 +58,27 @@ def _tinyasr(p):
 
 
 def transcribe(p):
-    """(text, duration, words, engine, fallback): the engine the backend asked for.
-    auto: tinyasr first (CPU, works while the GPU is full); Whisper when tinyasr is missing, fails,
-    or hears nothing (and the retry is on). A Whisper that can't run (gpu_busy) keeps tinyasr's answer."""
+    """(text, duration, words, language, engine, fallback): the engine the backend asked for.
+    auto: tinyasr first (CPU, works while the GPU is full). Whisper, where it is installed, steps in
+    when tinyasr is missing, fails, or hears nothing (and the retry is on). A Whisper that can't run
+    (gpu_busy) keeps tinyasr's answer."""
     engine = p.get("engine") or config.STT_ENGINE
     if engine == "whisper":
         return (*_whisper(p), "whisper", None)
     if engine == "tinyasr":
         return (*_tinyasr(p), "tinyasr", None)
     if not tinyasr.available(p["lang"]):
-        return (*_whisper(p), "whisper", None)  # not installed (Docker): plain Whisper, not a fallback
+        if not whisper.installed():
+            raise Refused("stt_missing", "no speech recognition engine is installed")
+        return (*_whisper(p), "whisper", None)  # plain Whisper, not a fallback
     try:
         got = _tinyasr(p)
     except Exception as e:  # noqa: BLE001
+        if not whisper.installed():
+            raise
         log.warning("tinyasr failed (%s), trying whisper", type(e).__name__)
         return (*_whisper(p), "whisper", "tinyasr_failed")
-    if not got[0] and p.get("retry_empty", True):
+    if not got[0] and p.get("retry_empty", True) and whisper.installed():
         try:
             return (*_whisper(p), "whisper", "tinyasr_empty")
         except Exception as e:  # noqa: BLE001  GPU full or Whisper broken: tinyasr's empty answer stands
@@ -83,22 +88,25 @@ def transcribe(p):
 
 def run_stt(p):
     try:
-        text, dur, words, engine, fallback = transcribe(p)
+        text, dur, words, lang, engine, fallback = transcribe(p)
     except Exception:
         _count("failed")
         raise
     _count(engine)
     if fallback:
         _count("fallback")
-    out = dict(text=text, duration=round(dur, 2), clip=p["clip"], engine=engine)
+    # lang: what it was written in; picked: the button (they differ when the detector was sure)
+    out = dict(text=text, duration=round(dur, 2), clip=p["clip"], engine=engine, lang=lang, picked=p["lang"])
+    if lang != p["lang"]:
+        _count("switched")
     if fallback:
         out["fallback"] = fallback
     if p.get("check") and words:
-        # Phase 6: Whisper's words and Laya's flags; the backend asks Krikri to fix only those
+        # Phase 6: the engine's words and Laya's flags; the backend asks Krikri to fix only those
         t0 = time.perf_counter()
         out["words"] = [w for w, _ in words]
         out["probs"] = [None if pr is None else round(pr, 3) for _, pr in words]
-        out["suspects"] = laya.score(out["words"], [pr for _, pr in words], p["lang"])
+        out["suspects"] = laya.score(out["words"], [pr for _, pr in words], lang)
         out["check_ms"] = int((time.perf_counter() - t0) * 1000)
     return out
 
@@ -182,7 +190,7 @@ def _startup():
 
 @app.get("/health", dependencies=[Depends(auth)])
 def health():
-    return dict(ok=True, stt=dict(loaded=whisper.loaded, last_load_seconds=whisper.load_seconds,
+    return dict(ok=True, stt=dict(loaded=whisper.loaded, whisper_installed=whisper.installed(), last_load_seconds=whisper.load_seconds,
                                   queue=stt_lane.depth(), vram_free_mb=gpu_free_mb(),
                                   vram_needed_mb=config.STT_VRAM_MB, idle_unload_s=config.STT_IDLE_SECONDS,
                                   tinyasr=tinyasr.status(), engine_default=config.STT_ENGINE, counts=dict(stt_counts)),

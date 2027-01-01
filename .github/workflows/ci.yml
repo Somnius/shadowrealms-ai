@@ -10,8 +10,9 @@ on:
       - "books/**"
       - "scripts/**"
       - "tests/**"
+      - "speech/**"
+      - "docker-compose*.yml"
       - "docs/rules/**"
-      - "docker-compose.yml"
       - ".github/workflows/ci.yml"
   pull_request:
     paths: *code
@@ -52,6 +53,18 @@ jobs:
         run: python -m pytest -q backend/tests/unit
       - name: Rule-book importer tests (synthetic PDFs)
         run: pip install pymupdf pyyaml && python -m pytest -q books/tests
+
+  speech:
+    name: Speech service tests and TinyASR build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install pytest fastapi python-multipart
+      - run: cd speech && python -m pytest -q tests
+      - run: cargo build --release --locked --manifest-path speech/tinyasr/Cargo.toml
 
   schema:
     name: PostgreSQL schema + migrate_db

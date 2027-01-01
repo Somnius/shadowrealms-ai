@@ -1,0 +1,13 @@
+# Whisper as a second transcriber in the speech container (needs an NVIDIA GPU and its container toolkit).
+# Put this in .env, then build and start the speech container again:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.whisper.yml
+# The model goes in data/voice/models/faster-whisper (docs/VOICE.md).
+services:
+  speech:
+    build:
+      args:
+        WITH_WHISPER: "1"
+    runtime: nvidia
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility

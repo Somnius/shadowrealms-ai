@@ -5,7 +5,8 @@
 # Re-running it skips what is already there.
 #
 #   native/build.sh              backend, PostgreSQL, Redis, Caddy (the site)
-#   native/build.sh --voice      also the speech service and a static ffmpeg
+#   native/build.sh --voice      also the speech service: voices, TinyASR (CPU transcription), ffmpeg
+#   native/build.sh --whisper    --voice plus Whisper, a second transcriber for NVIDIA GPUs (about 3 GB)
 #
 # Needs: uv, gh (for GitHub downloads), curl, tar, make and a C compiler (Redis is built from source).
 set -euo pipefail
@@ -20,10 +21,17 @@ REDIS_SHA256=56588ee1648539556f2b6cf4e873e3734afbbe40fa952fec2fcd6b6d7dae2924
 CADDY_VERSION=2.11.9
 FFMPEG_ASSET=ffmpeg-n8.1-latest-linux64-lgpl-8.1.tar.xz   # BtbN/FFmpeg-Builds, static, LGPL
 TORCH_VERSION=2.14.1
-TINYASR_HF_REV=444b8ff30da9237f4b0e9532bf483d158dde40cb   # TelegramMessenger/TinyASR (GPL-3.0)
-TINYASR_SHA256="el.tzf:1812d4438bf59356ffc03658f2a6889b59a7dec00269f3735a0c7465e55c5c6a
-en-es-it-pt.tzf:93d31b5893148bc52012611ad0075fd84d1b51eee5b32bac8fca39fa1c8afdf3
-silero_vad.onnx:f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"
+WHISPER_REPO=mobiuslabsgmbh/faster-whisper-large-v3-turbo
+WHISPER_REV=0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf
+
+voice=0; whisper=0; warn=""
+for a in "$@"; do
+  case "$a" in
+    --voice) voice=1 ;;
+    --whisper) voice=1; whisper=1 ;;
+    *) echo "unknown option $a (--voice, --whisper)" >&2; exit 2 ;;
+  esac
+done
 
 export UV_PYTHON_INSTALL_DIR="$RT/python" UV_CACHE_DIR="$SR_HOME/cache" UV_PYTHON_PREFERENCE=only-managed UV_NO_CONFIG=1
 mkdir -p "$RT/bin" "$DL"
@@ -74,47 +82,68 @@ if [ ! -x "$RT/bin/caddy" ]; then
     && grep " $n\$" "caddy_${CADDY_VERSION}_checksums.txt" | sha512sum -c - && tar xzf "$n" caddy && mv caddy "$RT/bin/" )
 fi
 
-if [ "${1:-}" = "--voice" ]; then
-  step "speech environment (CPU torch; CUDA cuBLAS/cuDNN from wheels, libcuda from the driver)"
+if [ "$voice" = 1 ]; then
+  step "speech environment (CPU torch for Pocket TTS)"
   venv speech "torch==$TORCH_VERSION" --index-url https://download.pytorch.org/whl/cpu
-  venv speech -r "$REPO/speech/requirements.txt" nvidia-cublas-cu12 "nvidia-cudnn-cu12>=9,<10"
-  # Not used by Whisper (ctranslate2) or Pocket TTS; tested without them (docs/NATIVE.md): 869 MB.
-  # sympy stays: torch imports it for Pocket TTS.
+  venv speech -r "$REPO/speech/requirements.txt"
   sp="$RT/venv-speech/lib/python$PY/site-packages"
-  rm -rf "$sp/nvidia/cudnn/lib/libcudnn_engines_precompiled.so.9" "$sp/nvidia/cudnn/lib/libcudnn_adv.so.9" \
-         "$sp/nvidia/cuda_nvrtc/lib/libnvrtc.alt.so.12" "$sp/networkx"
+  rm -rf "$sp/networkx"   # not used (docs/NATIVE.md); sympy stays: torch imports it for Pocket TTS
   if [ ! -x "$RT/bin/ffmpeg" ]; then
     step "ffmpeg (static)"
     ( cd "$DL" && gh release download latest -R BtbN/FFmpeg-Builds -p "$FFMPEG_ASSET" -p checksums.sha256 --clobber \
       && grep " $FFMPEG_ASSET\$" checksums.sha256 | sha256sum -c - && tar xJf "$FFMPEG_ASSET" \
       && cp "${FFMPEG_ASSET%.tar.xz}/bin/ffmpeg" "${FFMPEG_ASSET%.tar.xz}/bin/ffprobe" "$RT/bin/" )
   fi
+
+  # TinyASR: speech recognition on the CPU (speech/tinyasr, a separate program). Built here with cargo,
+  # or taken from this version's GitHub release, checked against the release's own checksum. Without
+  # either, the rest still installs and a warning says so at the end.
+  tinyasr_build() {
+    command -v cargo >/dev/null || return 1
+    step "TinyASR (Rust, release build)"
+    CARGO_TARGET_DIR="$SR_HOME/cache/tinyasr-target" taskset -c 0-23 nice -n 10 cargo build --release --locked -q \
+      --manifest-path "$REPO/speech/tinyasr/Cargo.toml" \
+      && install -m 755 "$SR_HOME/cache/tinyasr-target/release/sr-tinyasr" "$RT/bin/sr-tinyasr"
+  }
+  tinyasr_download() {
+    local v n=sr-tinyasr-x86_64-linux
+    v="$(sed -n 's/^VERSION=//p' "$REPO/env.template" | head -1)"
+    step "TinyASR (the program from release $v)"
+    ( cd "$DL" && gh release download "v$v" -R Somnius/shadowrealms-ai -p "$n" -p "$n.sha256" --clobber \
+      && sha256sum -c "$n.sha256" && install -m 755 "$n" "$RT/bin/sr-tinyasr" )
+  }
+  models="$(python_models_dir)"
+  tinyasr_build || tinyasr_download \
+    || warn="TinyASR was not installed or updated: cargo could not build it, and release $(sed -n 's/^VERSION=//p' "$REPO/env.template" | head -1) has no program for it. Install or update Rust (https://rustup.rs) and run this again."
+  "$REPO/speech/tinyasr/fetch-models.sh" "$models/tinyasr" \
+    || warn="${warn:+$warn }The TinyASR models could not be downloaded; run this again when online."
+
+  # An install that already has Whisper, packages and model, keeps it up to date
+  if [ "$whisper" = 0 ] && [ -d "$sp/faster_whisper" ] \
+     && compgen -G "$models/faster-whisper/models--${WHISPER_REPO/\//--}/snapshots/*/model.bin" >/dev/null; then
+    whisper=1
+  fi
 fi
 
-if [ "${1:-}" = "--voice" ]; then
-  # tinyasr: CPU speech-to-text (speech/tinyasr, GPL-3.0, a separate program). Needs cargo; without it
-  # the speech service uses Whisper only.
-  if command -v cargo >/dev/null; then
-    step "tinyasr (Rust, release build)"
-    if CARGO_TARGET_DIR="$SR_HOME/cache/tinyasr-target" taskset -c 0-23 nice -n 10 cargo build --release -q \
-         --manifest-path "$REPO/speech/tinyasr/Cargo.toml"; then
-      cp "$SR_HOME/cache/tinyasr-target/release/sr-tinyasr" "$RT/bin/"
-    else
-      echo "  tinyasr build failed: speech recognition uses Whisper only"
-    fi
-  else
-    echo "  cargo not found: skipping tinyasr (speech recognition uses Whisper only)"
-  fi
-  td="$(python_models_dir)/tinyasr"; mkdir -p "$td"
-  bad=0
-  while IFS=: read -r f sum; do
-    [ -f "$td/$f" ] && echo "$sum  $td/$f" | sha256sum -c --quiet - 2>/dev/null && continue
-    step "tinyasr model $f"
-    curl -fsSL "https://huggingface.co/TelegramMessenger/TinyASR/resolve/$TINYASR_HF_REV/models/$f.gz" | gunzip > "$td/$f.part" \
-      && echo "$sum  $td/$f.part" | sha256sum -c --quiet - && mv "$td/$f.part" "$td/$f" \
-      || { rm -f "$td/$f.part"; echo "  $f: download or checksum failed" >&2; bad=1; }
-  done <<< "$TINYASR_SHA256"
-  [ "$bad" = 0 ] || { echo "tinyasr models are missing: fix the download and run build.sh --voice again" >&2; exit 1; }
+if [ "$whisper" = 1 ]; then
+  step "Whisper (optional; needs an NVIDIA GPU)"
+  venv speech -r "$REPO/speech/requirements-whisper.txt"
+  # Not loaded by ctranslate2; tested without them (docs/NATIVE.md)
+  rm -rf "$sp/nvidia/cudnn/lib/libcudnn_engines_precompiled.so.9" "$sp/nvidia/cudnn/lib/libcudnn_adv.so.9" \
+         "$sp/nvidia/cuda_nvrtc/lib/libnvrtc.alt.so.12"
+  "$RT/venv-speech/bin/python" -I - "$WHISPER_REPO" "$WHISPER_REV" "$models/faster-whisper" <<'PYEOF'
+import sys
+from huggingface_hub import snapshot_download
+repo, rev, root = sys.argv[1:]
+try:
+    snapshot_download(repo, revision=rev, cache_dir=root, local_files_only=True)
+except Exception:
+    print("  Whisper model (1.6 GB)", flush=True)
+    snapshot_download(repo, revision=rev, cache_dir=root)
+PYEOF
+  # faster-whisper looks the model up by branch name when it is offline
+  ref="$models/faster-whisper/models--${WHISPER_REPO/\//--}/refs"; mkdir -p "$ref"
+  [ -s "$ref/main" ] || printf %s "$WHISPER_REV" > "$ref/main"
 fi
 
 step "done"
@@ -129,3 +158,4 @@ if [ -n "$port" ] && [ "$port" -lt 1024 ] 2>/dev/null \
   echo
 fi
 du -sh "$RT"/* 2>/dev/null
+if [ -n "$warn" ]; then printf '\nWARNING: %s\n' "$warn" >&2; fi

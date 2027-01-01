@@ -148,7 +148,7 @@ update() {
   if [ -d "$nm" ] && [ ! -w "$nm" ]; then  # left behind by Docker, owned by root
     rmdir "$nm" 2>/dev/null || { echo "$nm belongs to another user. Once: sudo rm -rf $nm" >&2; exit 1; }
   fi
-  [ -x "$RT/venv-speech/bin/uvicorn" ] && voice=(--voice)
+  [ -x "$RT/venv-speech/bin/uvicorn" ] && voice=(--voice)   # build.sh keeps Whisper where it is
   SR_HOME="$SR_HOME" "$REPO/native/build.sh" ${voice[@]+"${voice[@]}"}
   echo; echo "== frontend"
   rm -rf "$SR_HOME/web.new" "$SR_HOME/web.old"

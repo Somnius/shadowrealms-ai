@@ -1,0 +1,7 @@
+# Whisper (optional, on an NVIDIA GPU): native/build.sh --whisper, or docker-compose.whisper.yml.
+# The cuBLAS/cuDNN libraries come as wheels; libcuda comes from the driver.
+faster-whisper==1.2.1
+ctranslate2==4.9.1
+av==15.1.0
+nvidia-cublas-cu12
+nvidia-cudnn-cu12>=9,<10

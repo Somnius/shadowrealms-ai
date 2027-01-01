@@ -1,4 +1,4 @@
-# Versions as measured in Phase 0 (docs/VOICE.md).
+# Versions as measured in Phase 0 (docs/VOICE.md). Whisper is optional: requirements-whisper.txt.
 fastapi==0.165.0
 uvicorn==0.55.0
 python-multipart==0.0.34
@@ -6,8 +6,5 @@ piper-tts==1.8.0
 onnxruntime==1.32.0
 pocket-tts==3.3.0
 scipy==1.18.1
-faster-whisper==1.2.1
-ctranslate2==4.9.1
-av==15.1.0
 tokenizers==0.23.3
 pydantic>=2.14.2  # GHSA-qpmf-fgh3-ff25, GHSA-3r8g-cqwr-jr29

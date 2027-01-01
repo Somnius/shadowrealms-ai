@@ -1,14 +1,14 @@
 [package]
 name = "sr-tinyasr"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-license = "GPL-3.0-or-later"
+license = "MIT"
 description = "Command-line wrapper around tinyasr for the ShadowRealms speech service"
 publish = false
 
 [dependencies]
-# pinned upstream commit (Greek model support, 2026-12-19)
-tinyasr = { git = "https://github.com/dkaraush/tinyasr", rev = "27a9038d667b49350b529dfcadb45c210f98be75" }
+# pinned upstream commit (2027-01-01; Apache-2.0 since 2026-12-29)
+tinyasr = { git = "https://github.com/dkaraush/tinyasr", rev = "82df8aaa266baacd80f54f80459028dd24e55b31" }
 
 [profile.release]
 opt-level = 3

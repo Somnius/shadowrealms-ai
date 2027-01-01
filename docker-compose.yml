@@ -133,11 +133,9 @@ services:
     build:
       context: ./speech
       dockerfile: Dockerfile
-    runtime: nvidia
+    # everything runs on the CPU; docker-compose.whisper.yml adds Whisper on an NVIDIA GPU
     cpus: 8
     environment:
-      - NVIDIA_VISIBLE_DEVICES=all
-      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
       - SPEECH_SECRET=${SPEECH_SECRET:-}
       - SPEECH_HOST=127.0.0.1
       - SPEECH_PORT=${SPEECH_PORT:-5055}

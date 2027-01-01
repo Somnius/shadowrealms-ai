@@ -1,0 +1,35 @@
+# Adds the sr-tinyasr program to a published release, so the native install needs no Rust.
+name: Release TinyASR
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build for and attach to"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04  # an older glibc, so it runs on most distributions
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - name: Build
+        run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          cargo build --release --locked --manifest-path speech/tinyasr/Cargo.toml
+          cp speech/tinyasr/target/release/sr-tinyasr sr-tinyasr-x86_64-linux
+          cp speech/tinyasr/LICENSE-tinyasr sr-tinyasr-LICENSE.txt
+          sha256sum sr-tinyasr-x86_64-linux > sr-tinyasr-x86_64-linux.sha256
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" sr-tinyasr-x86_64-linux sr-tinyasr-x86_64-linux.sha256 sr-tinyasr-LICENSE.txt --clobber
