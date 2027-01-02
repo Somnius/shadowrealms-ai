@@ -29,7 +29,7 @@ tokenizers>=0.23.2   # Laya tokenizer
 requests>=2.34.2
 
 # PDF Processing
-pdfplumber>=0.11.10
+pdfplumber>=0.11.11
 reportlab>=5.0.1
 
 # WebSocket Support
