@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Admin → AI system → Local model memory: how long the local chat model stays loaded when nobody writes, from 1 minute to 4 hours. A short time frees the graphics card, a long one (such as 30 minutes) keeps the model ready through a session. Needs the local gate with llama-swap.
+
 ### Changed
 
 - Docker: `nginx/nginx.conf` trusts a reverse proxy on the same machine (`127.0.0.1`) by default, no longer one fixed network address. If your proxy runs on another machine, put its address in `set_real_ip_from` and the `$sr_forwarded_proto` map.

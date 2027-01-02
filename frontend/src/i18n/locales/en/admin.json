@@ -585,5 +585,21 @@
     "download": "Download",
     "hasSecrets": "(contains secrets: server only)",
     "delete": "Delete"
+  },
+  "modelIdle": {
+    "saved": "Saved.",
+    "saveFailed": "Could not save the setting",
+    "title": "Local model memory",
+    "loadFailed": "Could not read this setting.",
+    "noGate": "This works when the models run behind the local gate and llama-swap (LOCAL_GATE_SESSION, see docs/LOCAL_GATE.md). With LM Studio, set the idle time in LM Studio.",
+    "label": "Unload the model when nothing has been sent to it for",
+    "server": "llama-swap’s own time (from its config)",
+    "minute": "1 minute",
+    "minutes": "{{n}} minutes",
+    "loaded": "Loaded now, used by this site:",
+    "model": "{{id}} (last used {{min}} min ago, llama-swap’s own time {{ttl}} min)",
+    "none": "none",
+    "unreachable": "The gate, llama-swap or Redis does not answer, so the setting has no effect right now.",
+    "explain": "A short time frees the graphics card sooner. A long time, such as 30 minutes, keeps the model ready through a session, so nobody waits for it to load after a pause. Every message starts the time again. Another model, for the other language or another program, can still take its place."
   }
 }

@@ -234,6 +234,17 @@ class LMStudioProvider(Provider):
             # Players are waiting: go ahead of coding sessions, but only between their requests (priority),
             # and hand the gate straight back after this one (one-shot).
             headers.update({"x-opencode-session": self.gate_session, "x-oc-priority": "1", "x-oc-oneshot": "1"})
+        if not self.gate_session:
+            return self._send(payload, headers, params)
+        from services import local_model_idle
+
+        local_model_idle.touch(payload["model"])
+        try:
+            return self._send(payload, headers, params)
+        finally:
+            local_model_idle.touch(payload["model"])  # the idle time counts from the end of the reply
+
+    def _send(self, payload, headers, params):
         if params.get("on_token"):
             return self._stream(payload, headers, params)
         r = _post(f"{self.base_url}/v1/chat/completions", payload, headers, params.get("timeout") or self.timeout)

@@ -212,6 +212,13 @@ def start_background_jobs(app):
         start_nightly()
     except Exception as e:  # noqa: BLE001
         logger.warning("Could not start the chronicle nightly run: %s", e)
+    # How long an unused local model stays loaded (Admin -> AI system, docs/LOCAL_GATE.md)
+    try:
+        from services.local_model_idle import start as start_model_idle
+
+        start_model_idle()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Could not start the local model idle check: %s", e)
     # Nightly backup (native install, docs/BACKUPS.md)
     try:
         from services.backups import start_nightly

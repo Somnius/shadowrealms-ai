@@ -163,6 +163,16 @@ Measured with a coding session sending turns back to back: the player's message 
 
 Qwen4 under Strata keeps most of its weights in RAM, which is how a 35B model runs at ~155 tok/s on a 16 GB card. Close big memory users while playing in English.
 
+## How long a model stays loaded
+
+llama-swap unloads a model after its `ttl` (300 s for the chat models here). **Admin → AI system → Local model memory** overrides that for the models the site uses, from 1 minute to 4 hours, without a change in llama-swap's config (`backend/services/local_model_idle.py`):
+
+- **Longer than the `ttl`:** every 20 seconds the site sends the loaded model a small request (`/upstream/<model>/sr-keepalive.txt`), which resets llama-swap's idle clock. llama-swap refuses that path when the model isn't loaded (its default `upstream.ignorePaths` covers `.txt`), so it never loads or swaps a model. If you set your own `ignorePaths`, keep `.txt` in it.
+- **When the time is up:** the site unloads the model (`POST /api/models/unload/<model>`), but only if the gate has been idle that long too, so a coding session that shares the model isn't cut off.
+- The time counts from the end of the site's last request to that model. Opening a page doesn't count.
+- Another model still takes the GPU when it's asked for: a Greek message swaps an English model out as before.
+- If the site stops, llama-swap's `ttl` applies again. The setting has no effect without `LOCAL_GATE_SESSION` or while Redis is down.
+
 ## Failure handling
 
 - A model that won't start (llama-swap's `upstream command exited prematurely` or `health check timed out`) is skipped for 5 minutes, like LM Studio's `Failed to load model`, and the next model in the role's chain answers.

@@ -8,6 +8,7 @@ import { editionLabel } from '../rules/rulesEdition';
 import { t } from '../i18n';
 import AiProvidersPanel from './admin/AiProvidersPanel';
 import SecurityPanel from './admin/SecurityPanel';
+import ModelIdlePanel from './admin/ModelIdlePanel';
 import BackupsPanel from './admin/BackupsPanel';
 import CharactersPanel from './admin/CharactersPanel';
 import LayaPanel from './admin/LayaPanel';
@@ -1375,6 +1376,7 @@ function AdminPage({ token, user, displayTimezone = null, onAdminOpenCampaign = 
       <WriterHealthPanel />
       <CloudVoicesPanel />
       <SttEnginePanel />
+      <ModelIdlePanel />
       {aiSectionLoading ? (
         <p className="sr-admin__muted">{t('admin:loading', 'Loading…')}</p>
       ) : (

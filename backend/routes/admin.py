@@ -1439,6 +1439,20 @@ def ai_settings():
     return jsonify(out), 200
 
 
+@bp.route('/local-model-idle', methods=['GET', 'PUT'])
+@require_admin()
+def local_model_idle_settings():
+    """Admin -> AI system: how long an unused local chat model stays loaded (docs/LOCAL_GATE.md)."""
+    from services import local_model_idle
+
+    if request.method == 'PUT':
+        try:
+            local_model_idle.set_minutes(local_model_idle.validate_minutes(request.get_json(silent=True)))
+        except RequestValidationError as e:
+            return jsonify({'error': e.public_message}), 400
+    return jsonify(local_model_idle.status()), 200
+
+
 _KEY_FIELDS = {'anthropic': 'anthropic_api_key', 'openai': 'openai_api_key', 'jev': 'jev_api_key'}
 
 
